@@ -31,18 +31,13 @@ node selftest.mjs
 - Do not increment the version beyond V0.1 unless a formal release has been made. When in doubt, document the change under V0.1 in `CHANGELOG.md`.
 - Use the issue templates in `.github/ISSUE_TEMPLATE/` and the PR checklist in `.github/pull_request_template.md`; redact local usernames, profile directories, and private paths from reports and logs.
 
-## Remote repository / 远程仓库（发布者待补充）
+## Remote repository / 远程仓库
 
-The Git remote is intentionally **not** configured in this workspace and no repository/Issues URL is fabricated. After the publisher creates the public repository:
-
-```powershell
-git remote add origin <your-public-repo-url>
-git push -u origin main
-```
-
-- Enable **Issues**, **Discussions** (optional), and **Private vulnerability reporting** on the host so `SECURITY.md` and the issue templates work as documented. Do not replace `SECURITY.md` with a placeholder URL before the host exists.
-- Replace the placeholder copyright holder `trace-pane contributors` in `LICENSE` (and `LICENSING.md`) with the real person or organization before public distribution.
-- Add the public repository URL to `README.md` / `README.en.md` / `package.json` only after the remote exists; the offline hygiene gate deliberately rejects invented forge URLs in security/contribution docs.
+- Repository / 仓库：https://github.com/ZenHG/trace-pane
+- Issues：https://github.com/ZenHG/trace-pane/issues
+- Default branch / 默认分支：`main`；`git remote add origin https://github.com/ZenHG/trace-pane.git` then `git push -u origin main`.
+- **Issues** and **Private vulnerability reporting** are enabled; `SECURITY.md` points to the private reporting channel. The offline hygiene gate rejects unverified forge URLs in security/contribution docs.
+- `LICENSE` and `LICENSING.md` use the neutral collective attribution `trace-pane contributors`; `THIRD_PARTY_NOTICES.md` documents third-party rights and the attribution/removal channel.
 
 ## Pull request checklist / 提交检查
 

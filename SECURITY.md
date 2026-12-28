@@ -6,8 +6,8 @@
 
 ## Reporting a vulnerability / 漏洞报告
 
-Use the repository host's **Report a vulnerability** (private vulnerability reporting) channel. Do not open a public issue for exploitable findings. Include reproduction steps, affected file/line, and impact; expect an initial response within 7 days.
-请通过仓库托管平台的 **Report a vulnerability（私有漏洞报告）** 渠道提交，不要在公开 Issue 中披露可直接利用的细节。请附复现步骤、受影响文件/行号与影响范围；我们会在 7 天内给出首次响应。
+Use GitHub's **Report a vulnerability** (private vulnerability reporting) channel at https://github.com/ZenHG/trace-pane/security/advisories/new. Do not open a public issue for exploitable findings. Include reproduction steps, affected file/line, and impact; expect an initial response within 7 days.
+请通过 GitHub 的 **Report a vulnerability（私有漏洞报告）** 渠道提交：https://github.com/ZenHG/trace-pane/security/advisories/new；不要在公开 Issue 中披露可直接利用的细节。请附复现步骤、受影响文件/行号与影响范围；我们会在 7 天内给出首次响应。一般问题见 https://github.com/ZenHG/trace-pane/issues。
 
 ## Scope and hard boundaries / 范围与安全边界
 

@@ -79,3 +79,10 @@
 - 新增离线 `hygiene.mjs`（`npm run hygiene`）与 `npm run check`：校验双语文档互链与必需章节、SKILL 元数据、MIT 许可/安全/贡献文档、默认 `repo` 为空、忽略规则、LF 策略，以及仓库文本的禁用词、隐私模式、长数字 ID、密钥与 `.env` 扫描；CI 执行语法检查与卫生门禁。
 - 自检兼容当前会话实时状态变化：仅有免费/0 点轮时 `latestCharged` 保持为空且卡片显示「最近一轮实读（本会话暂无计费轮）」；已发生估算起点前移时统计断言仍匹配「估算起点前移 N 次（本地重建口径…）」文案。有计费轮时的主数字与隔离夹具覆盖不变。
 - 最终实测：见 README「自检」章节（真实 passed / failed 与耗时）。
+
+### GitHub 建仓与推送（本轮）
+
+- 在个人账号 `ZenHG` 下创建公开仓库 https://github.com/ZenHG/trace-pane（默认分支 `main`，启用 Issues，未创建 Release/Tag/GitHub Pages，不做 Gitee 与 npm 发布），添加 `origin` 并推送 `main`；仓库描述采用「本地会话观测台 / Trace Pane：面向豆包桌面端（非官方）的本地只读会话观测工具」。
+- 版权口径定为**中性集体署名 `trace-pane contributors` + `THIRD_PARTY_NOTICES.md` 第三方权利声明**：不主张独占，不编造具体第三方来源，提供署名/移除联系渠道；MIT 仅覆盖本仓库原创贡献。`LICENSE`、`LICENSING.md`、`README.md`、`README.en.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASE_MANIFEST.md`、`package.json` 与 `hygiene.mjs` 同步真实仓库 URL 和该口径。
+- `hygiene.mjs` 增补 `THIRD_PARTY_NOTICES.md` 清单项，将版权栅格改为校验中性署名与第三方声明，并将安全/贡献文档的 URL 检查改为「只允许已核实的真实仓库 URL」；治理文件数 13 → 14。
+- 本轮实测：`npm run check` 通过；`npm run hygiene` 27 passed / 0 failed；`node selftest.mjs` 158 passed / 1 failed（失败项为「进程命令行脱敏」探针进程未出现在项目快照，非本轮文档改动引起，基线 159/0 未在本次本机环境复现）。

@@ -4,6 +4,8 @@
 
 独立第三方本地看板，适配豆包桌面端：零 npm 依赖的 Node 服务 + 单文件 HTML 看板，仅监听 `127.0.0.1`（默认端口 `47831`，可选有界自动顺延）。**V0.1 为当前唯一公开版本号；正式发布后的更新才递增版本号。**
 
+- **仓库**：https://github.com/ZenHG/trace-pane（默认分支 `main`） · **Issues**：https://github.com/ZenHG/trace-pane/issues
+
 > **非官方声明**：本项目为独立第三方开源工具，与字节跳动、豆包官方无关联，未获其授权、认可或赞助；“豆包”仅用于客观说明所兼容/读取的桌面端对象，不代表官方产品。产品名与仓库名保持中性，不使用豆包/Doubao 作为产品名、仓库名或 LOGO/图标，也不暗示官方关系。请勿将本项目称为“豆包官方监控”或“豆包监控”。
 
 源码与文档保存在本仓库；运行期数据只写本目录 `state/`、`logs/`、`run/`（已排除在 Git 与发布包外），不访问外网、不写入其他项目仓库。
@@ -153,18 +155,18 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 
 ## 发布与开源卫生
 
-- **许可证**：MIT（见 `LICENSE`）；当前版权署名为通用占位 `trace-pane contributors`，**正式公开分发前必须替换为真实著作权人（个人姓名或公司/组织主体）**。`LICENSING.md` 说明单许可证范围、零第三方运行时依赖与商标边界。
-- **安全策略**：见 `SECURITY.md`：漏洞请通过仓库托管平台的私有漏洞报告渠道提交，不要在公开 Issue 中披露可直接利用的细节；支持版本为 V0.1 及 `main` 分支。
+- **许可证**：MIT（见 `LICENSE`）；版权主体为中性集体署名 `trace-pane contributors`，不主张独占。`LICENSING.md` 说明单许可证范围、零第三方运行时依赖与商标边界；`THIRD_PARTY_NOTICES.md` 说明第三方权利声明与署名/移除渠道。
+- **安全策略**：见 `SECURITY.md`：漏洞请通过 https://github.com/ZenHG/trace-pane/security/advisories/new 私有报告，不要在公开 Issue 中披露可直接利用的细节；支持版本为 V0.1 及 `main` 分支。
 - **贡献指南**：见 `CONTRIBUTING.md`：零 npm 依赖、仅回环监听、不改采集/计算口径、改文案或接口需同步 README（中英文）/SKILL/CHANGELOG/selftest，并运行 `npm run check`、`npm run hygiene`、`node selftest.mjs`。
 - **双语文档**：`README.md`（简体中文）与 `README.en.md`（English）顶部互相链接；英文版覆盖启动、端口占用、分类、口径、接口、安全、开源卫生、自检与环境变量。
 - **商标与命名边界**：产品名与仓库名保持中性，不使用“豆包/Doubao”作为产品名、仓库名、LOGO 或图标；界面分类标题使用「当前会话 · 实时观测」，页脚显示非官方声明，“豆包”只出现在兼容对象与数据来源说明中。若未来进入豆包商店/插件审核，需企业账号与隐私政策 URL；自动保温的任意本机 shell 命令能力不建议进入商店版（当前开源本地版默认关闭并提示风险）。
 - **版本记录**：见 `CHANGELOG.md`（当前公开版 V0.1；正式发布后的更新再递增版本号）。
-- **发布包清单**：见 `RELEASE_MANIFEST.md`（自包含技能 ZIP 保持 16 个文件平铺：源码/脚本/自包含 `SKILL.md`/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。仓库治理文件（`README.en.md`、`SECURITY.md`、`LICENSING.md`、`CONTRIBUTING.md`、`package.json`、`hygiene.mjs`、`.gitattributes`、`.github/workflows/ci.yml`、`.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md`、`.githooks/pre-commit`）随 Git 仓库分发，不改变技能 ZIP 的运行文件集合。
+- **发布包清单**：见 `RELEASE_MANIFEST.md`（自包含技能 ZIP 保持 16 个文件平铺：源码/脚本/自包含 `SKILL.md`/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。仓库治理文件（`README.en.md`、`SECURITY.md`、`LICENSING.md`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING.md`、`package.json`、`hygiene.mjs`、`.gitattributes`、`.github/workflows/ci.yml`、`.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md`、`.githooks/pre-commit`）随 Git 仓库分发，不改变技能 ZIP 的运行文件集合。
 - **自包含技能包**：`SKILL.md` 位于技能发布目录根，与 `launch.ps1`、`server.mjs` 等同级；上传豆包自定义技能时，请把 `dist\trace-pane\` 的 16 个交付文件平铺打成 ZIP（或直接使用 `dist\trace-pane-skill-V0.1.zip`，`SKILL.md` 在 ZIP 根，`name: trace-pane`，`description` 143 字符 ≤ 300，整包远小于 16MB），不要把仓库根目录的治理文档一并打进去。包内脚本按“与 SKILL.md 同目录”自包含运行，无需依赖外部工作区。
 - **纯本地零依赖**：仅使用 Node 内置模块（`http/https/fs/path/os/zlib/crypto/child_process` 等），无 npm 包、无第三方源码拷贝；`package.json` 仅声明脚本与许可证，`dependencies` 为空，无需 `npm install`；无头 Chromium 仅用于自检（不随发布包分发）。
-- **开源卫生门禁**：`hygiene.mjs`（`npm run hygiene`）检查必需文件、双语 README 互链与章节、`SKILL.md` 元数据、MIT 许可证与占位署名替换提示、安全/许可/贡献文档、Issue/PR 模板与隐私/版本检查项、CI 仅执行离线门禁、`config.json` 默认 `repo` 为空、`.gitignore` 排除规则、`.gitattributes` 统一 LF、无 `.env`/私钥/私有模式与长数字 ID 残留，并拒绝在安全/贡献文档里预填未经验证的托管平台 URL；本地可用 `npm run hooks` 启用 `.githooks/pre-commit`，GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 执行 `npm run check` 与 `npm run hygiene`（`selftest.mjs` 依赖 Windows 本机 + 豆包桌面端 + 无头 Chromium，不在 CI 运行）。Issue 模板位于 `.github/ISSUE_TEMPLATE/`（允许空白 Issue，不预填假链接），PR 检查清单位于 `.github/pull_request_template.md`。
+- **开源卫生门禁**：`hygiene.mjs`（`npm run hygiene`）检查必需文件、双语 README 互链与章节、`SKILL.md` 元数据、MIT 许可证与中性署名及第三方权利声明、安全/许可/贡献文档、Issue/PR 模板与隐私/版本检查项、CI 仅执行离线门禁、`config.json` 默认 `repo` 为空、`.gitignore` 排除规则、`.gitattributes` 统一 LF、无 `.env`/私钥/私有模式与长数字 ID 残留，并拒绝在安全/贡献文档里出现未经验证的托管平台 URL；本地可用 `npm run hooks` 启用 `.githooks/pre-commit`，GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 执行 `npm run check` 与 `npm run hygiene`（`selftest.mjs` 依赖 Windows 本机 + 豆包桌面端 + 无头 Chromium，不在 CI 运行）。Issue 模板位于 `.github/ISSUE_TEMPLATE/`（允许空白 Issue，不预填假链接），PR 检查清单位于 `.github/pull_request_template.md`。
 - **洗净与隐私扫描**：`selftest.mjs` 对全部 16 个技能交付文件（含 `SKILL.md`、`LICENSE`、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、自动启动脚本）执行非豆包痕迹扫描（词表 base64 存放）与本机隐私模式扫描；`hygiene.mjs` 另对仓库治理文件与根目录文本做同类扫描，目录级做全量零命中复核。
-- **发布决定与残余事项**：已采用中性名称「本地会话观测台 / Trace Pane」+ 非官方声明；自动保温保留但默认关闭并有高风险提示/门禁（公开商店上架版建议移除或改为白名单模板）；`git remote` 当前为空，公开仓库地址与 Issues 入口待发布者创建远程仓库后按 `CONTRIBUTING.md` 补充，不编造 URL；`LICENSE` 版权主体当前为占位 `trace-pane contributors`，**公开分发前必须替换为真实姓名/组织**；公开上架技能或插件需企业资质，当前路径为本地开源工具 + 自包含自定义技能。
+- **发布决定与残余事项**：已采用中性名称「本地会话观测台 / Trace Pane」+ 非官方声明；GitHub 公开仓库 https://github.com/ZenHG/trace-pane 已建立并启用 Issues；版权采用中性署名 `trace-pane contributors` + `THIRD_PARTY_NOTICES.md` 第三方权利声明，不主张独占；自动保温保留但默认关闭并有高风险提示/门禁（公开商店上架版建议移除或改为白名单模板，公开范围的命令执行策略待评估）；公开上架技能或插件需企业资质，当前路径为本地开源工具 + 自包含自定义技能。
 
 ## 自检
 

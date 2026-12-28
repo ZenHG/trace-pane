@@ -14,7 +14,7 @@ const coreFiles = [
   'SKILL.md', 'README.md', 'CHANGELOG.md', 'LICENSE', '.gitignore', 'RELEASE_MANIFEST.md',
 ];
 const governanceFiles = [
-  'README.en.md', 'SECURITY.md', 'LICENSING.md', 'CONTRIBUTING.md', 'package.json',
+  'README.en.md', 'SECURITY.md', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CONTRIBUTING.md', 'package.json',
   'hygiene.mjs', '.gitattributes', '.github/workflows/ci.yml', '.githooks/pre-commit',
   '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/feature_request.yml',
   '.github/ISSUE_TEMPLATE/config.yml', '.github/pull_request_template.md',
@@ -141,7 +141,7 @@ check('RELEASE_MANIFEST.md keeps the 16-file flat skill package and lists govern
   manifest.includes('16 个交付文件') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs') &&
   manifest.includes('pull_request_template.md') && manifest.includes('bug_report.yml'));
 
-// 8b. Repository governance workflow: CI, issue templates, PR template, license placeholder note
+// 8b. Repository governance workflow: CI, issue templates, PR template, neutral attribution and third-party notice
 const ciText = exists('.github/workflows/ci.yml') ? read('.github/workflows/ci.yml') : '';
 check('CI workflow runs offline check + hygiene gates (self-test stays host-specific and is not run in CI)',
   /uses:\s*actions\/checkout@v4/.test(ciText) && /uses:\s*actions\/setup-node@v4/.test(ciText) &&
@@ -156,11 +156,15 @@ check('Issue/PR templates exist and capture privacy, test, version, and estimate
   /blank_issues_enabled:\s*true/.test(issueCfg) && !/https?:\/\//.test(issueCfg) &&
   /npm run check/.test(prTpl) && /npm run hygiene/.test(prTpl) && /selftest\.mjs/.test(prTpl) &&
   /V0\.1/.test(prTpl) && /estimate|估算/i.test(prTpl) && /16 flat files/.test(prTpl));
-check('LICENSE placeholder attribution is explicitly flagged for replacement before public distribution',
-  /trace-pane contributors/.test(licenseText) && /placeholder/i.test(licensingText) && /占位/.test(manifest) &&
-  /must replace it before public distribution/i.test(licensingText));
-check('CONTRIBUTING and SECURITY describe remote/private reporting without fabricated URLs',
-  !/https?:\/\/(?:github\.com|gitlab\.com|gitee\.com)/i.test(contributingText + securityText) &&
+const noticesText = exists('THIRD_PARTY_NOTICES.md') ? read('THIRD_PARTY_NOTICES.md') : '';
+check('LICENSE uses neutral attribution with third-party rights notice',
+  /^Copyright \(c\) \d{4} trace-pane contributors$/m.test(licenseText) &&
+  /THIRD_PARTY_NOTICES\.md/.test(licensingText) && /THIRD_PARTY_NOTICES\.md/.test(manifest) &&
+  /不主张/.test(noticesText) && /issues/.test(noticesText));
+const REAL_REPO = 'https://github.com/ZenHG/trace-pane';
+const forgeUrls = (contributingText + securityText).match(/https?:\/\/(?:github\.com|gitlab\.com|gitee\.com)[^\s)\]"'>，。；]*/gi) || [];
+check('CONTRIBUTING and SECURITY reference only the verified repository URL',
+  forgeUrls.length > 0 && forgeUrls.every((u) => u.startsWith(REAL_REPO)) &&
   /private vulnerability reporting|私有漏洞报告/i.test(contributingText + securityText) &&
   /git remote|远程仓库/.test(contributingText));
 
