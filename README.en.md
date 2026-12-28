@@ -1,0 +1,165 @@
+# Local Session Monitor (V0.1)
+
+[简体中文](README.md) · English
+
+An independent, third-party local dashboard for the Doubao desktop app: a zero-npm-dependency Node service plus a single-file HTML dashboard bound only to `127.0.0.1`. **V0.1 is the only public version; increment the version only after a formal release.**
+
+> **Unofficial notice**: This is an independent open-source tool. It is not affiliated with, authorized, endorsed, or sponsored by ByteDance or Doubao. “Doubao” is used only to describe the compatible desktop app; do not present this project as an official Doubao product.
+
+Source code and documentation live in this repository. Runtime data is written only to `state/`, `logs/`, and `run/` in the project directory (excluded from Git and release packages). The tool does not access the internet or write to other project repositories.
+
+## Quick start
+
+```powershell
+# Start (default port 47831; Node is auto-detected, override with NODE_EXE)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\launch.ps1
+# Optional: silent autostart after Windows login, and ensure the service is running now
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-autostart.ps1
+# Stop / remove autostart
+powershell -NoProfile -ExecutionPolicy Bypass -File .\stop.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall-autostart.ps1
+```
+
+Open `http://127.0.0.1:47831/` in a browser, or open it in a right-side workspace tab inside Doubao.
+
+### Port selection and conflicts
+
+- The default port is `47831` and **does not auto-increment**. If another program occupies the port, `server.mjs` prints `[monitor] port 47831 already in use` and exits. `launch.ps1` then fails after the health-check timeout and prints the tail of `logs\server.err.log` for diagnosis.
+- If the port is already served by a running Local Session Monitor instance, `launch.ps1` detects `/api/health` and outputs `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>` without starting a duplicate process.
+- To use another port, edit `port` in `config.json` before startup or set `LOCAL_SESSION_MONITOR_PORT=<port>` (the environment variable takes precedence). `launch.ps1`, `server.mjs`, `report.mjs`, and same-origin page requests share that port; the Host/Origin write gate also binds to the actual port, so open the dashboard on the new port.
+- The server listens only on the `127.0.0.1` loopback interface; changing the port never exposes it to the LAN or internet.
+
+Push build/test progress with `report.mjs`:
+
+```powershell
+node report.mjs --task "build" --progress 45 --stage "tsc" --detail "compiling" --status running
+node report.mjs --clear
+```
+
+> When no monitored repository is configured, the Git section shows “未配置监测仓库” and reads no repository. Configure it explicitly with `LOCAL_SESSION_MONITOR_REPO` or `repo` in `config.json` (empty by default).
+
+## Categories
+
+| Category | Default | Collection | Contents |
+| :--- | :--- | :--- | :--- |
+| **Doubao · Live observation** | Expanded | Lightweight read-only polling | Hero card: model + status + **dual-track context usage** (truth slot “Doubao context usage / locally unreadable” + local reconstruction estimate with `≈`; over-window shows `≈ ≥W / W · estimated over window` with hatching and 70%/85% ticks) → 3 KPIs (TTFT / hot-cache state / latest charged-turn usage) → collapsible session details (model key, send-record sampling (frontend log), model-route comparison, reasoning effort, model config, trajectory, local-reconstruction estimate start shift) → context composition → throughput & TTFT → quota usage (frontend-log read) → hot-cache guard (adjustable reference TTL/warning + auto keep-warm) |
+| **Project & build** | Closed | Lazy `project` | Git status, pushed tasks, active build processes, recent activity |
+| **Model catalog** | Closed | Lazy `models` | Live parse of the local Doubao menu (models/modes/families, effort levels, price multipliers); source signature + TTL (default 300s), manual refresh, stale fallback retaining the last valid catalog; send-record sampling comparison |
+| **System & hardware** | Closed | Lazy `system` | CPU / memory / disk / GPU (bottom of page) |
+
+- All sections toggle by clicking their header; collapsing clears rendered content and stops on-demand collection for that section.
+- “⚙ 分类设置” controls visibility/expansion and defaults.
+- The hero card shows the read-only sampled version after the model name (only when the latest send key matches the selected model). Reasoning effort, model config, and trajectory stay in the collapsible details and model card.
+
+## Sampling rate and resource use
+
+- **Adjustable polling**: click the top-right pill (default `实时 · 1s`) for presets (`1s`, `2s`, `5s`, `10s`, `30s`) or a custom 0.5–3600 second interval; preferences are stored in `localStorage` (`doubaoMonitor.prefs.v6`).
+- **Background pause**: hiding the tab stops the timer and shows `后台暂停`; returning performs an immediate refresh. Requests are serialized with an 8s `AbortController` timeout.
+- **Server-side reductions**: per-file `size:mtime` cache for Local Storage model selection; one frontend-log scan per `/api/snapshot`; cached trajectory directory traversal with a 15s fallback; 500ms `stat` polling of the known trajectory file; 1200ms debounced state persistence; gzip for responses ≥1KB; `/api/health` reports `rssMB`, `heapUsedMB`, and `gzip`.
+- **Runtime files**: `state/` holds at most 5 JSON files overwritten in place; `state/`, `logs/`, `run/`, and `dist/` are excluded from Git and release packages.
+
+## Context usage: dual-track and provenance
+
+- **What the Doubao UI shows**: the “context usage” button reads message extension field `ext.context_window_usage` (`{valid, parts:{system_prompt,messages,skills,tools}, used, fromLastMessage}`). The value is delivered by the service and lives only in the chat page's frontend memory.
+- **Why it is unreadable locally**: `trajectory.jsonl` contains no token/usage metadata, and local frontend/backend logs contain no actual `context_window_usage` values. The dashboard keeps a permanent truth slot marked “locally unreadable”.
+- **Dual-track display**: `/api/snapshot` exposes `context.truth` (`available:false`, `source:'doubao-message-ext'`, `field:'ext.context_window_usage'`, `usedTokens:null`, `reason`). The hero card always shows “Doubao context usage / locally unreadable” and uses a local trajectory reconstruction estimate prefixed with `≈`; if the truth becomes available in the future, it switches to a non-`≈` primary value and demotes the local estimate to a secondary reference row.
+- **Honest over-window handling**: events are never dropped and no fake `truncations` / `resets` / `compacted` counters are emitted. When the raw single-window estimate exceeds the window, `usedTokens` is capped at the window as a conservative lower bound, `state='over'`, `overWindow:true`, and the UI shows `≈ ≥W / W · estimated over window` while retaining `rawUsedTokens` / `rawPct`. Only when a newer user turn arrives and the estimate is still over the window does the local estimation start point shift to that user turn (`boundaryResets+1`). The UI labels this “估算起点前移（本地重建口径，非豆包真实压缩/截断）” and explains that it is not real Doubao compression/truncation.
+- **Statistics line**: “窗口内活跃轨迹 N 条 · 整会话共 M 条事件” — these are trajectory events, not message counts. The whole-session visible-content total is for composition analysis only and is **not** the current context-window usage.
+- **Quota balance and estimates**: real balance is shown as “真实余额 · 本地不可读（日志不含余额）”; missing quota logs show “暂无额度日志”; the local quota estimate is labeled “估算额度点（仅本地换算，非真实点数）”; the card lists “全部日志中最近一条（可能属于其它会话）”.
+- **Write/detail terminology**: “最近计费轮消耗” always means the latest charged turn (`latestCharged`), even if a newer free/zero-point turn exists and is annotated separately. “发送记录采样（前端日志）” only represents frontend send records and is not equivalent to the server-side inference model.
+- **Hot cache**: default reference TTL 180s / warning 45s are local empirical values (not an official Doubao cache TTL); states are fuzzy (“热 / 温 / 可能将冷 / 可能已冷 / 模型活跃中 / 工具执行中 / 等待首字”). TTFT is a local estimate from sending to the first reply segment. Auto keep-warm is off by default and executes a user-configured command in a local shell when enabled.
+
+## Model catalog freshness
+
+- **Source**: zero-dependency Node parser reads the Doubao launcher IndexedDB LevelDB `.ldb`/`.log` files (Snappy + V8 deserialize) and extracts `menu_item_list`. It never launches external processes or writes to the Doubao database. `sourceDetail` exposes only a relative source label, never an absolute local path.
+- **Freshness**: source file signature (name + size + mtime) + TTL (`catalog.refreshTtlSec`, default 300s) gate re-parsing; unchanged signatures reuse the cached catalog. Manual “↻ 刷新目录” posts `/api/catalog/refresh` (`force:true` forces a re-parse).
+- **Validation and fallback**: the parser reports scan statistics (files, records, candidates, decoded, structure mismatches) and validates the menu structure. On failure it returns `stale:true` with a reason, keeps the last valid catalog and `parseNote`, and only falls back to the bundled `models.json` baseline if parsing has never succeeded.
+
+## Local API
+
+| Endpoint | Description |
+| :--- | :--- |
+| `GET /api/health` | Version (`0.1`), PID, uptime, `rssMB`, `heapUsedMB`, `gzip: true` (no repository paths) |
+| `GET /api/modules` | Category list and optional modules |
+| `GET /api/snapshot` | Default snapshot: `tasks`, `doubao` (`model` / `effort` / `realSample` / `context` / `usage` / `quota` / `composition` / `cacheWatch`), `cacheWatch`, `events`, lightweight `server` metadata; gzip for responses ≥1KB |
+| `GET /api/snapshot?modules=models` | Adds model catalog; `project` adds Git/process data (skipped when `repo` is empty); `system` adds CPU/GPU; modules can be comma-combined |
+| `POST /api/catalog/refresh` | Refresh catalog; requires write-gate headers; body `{"force":true}` forces a re-parse |
+| `GET /api/handoff` | Markdown progress summary (context dual-track, latest charged turn/session totals, send-record sampling, locally unreadable balance, quota estimate, catalog freshness, effort, composition, TTFT, cache state; no absolute local paths) |
+| `POST /api/push` | Push/update task progress from `report.mjs`; requires `X-Local-Session-Monitor: 1` + `Content-Type: application/json` |
+| `POST /api/cache/config` | Update reference TTL (15–3600s), warning lead time (`5–ttlSec`), auto keep-warm switch/command/limits; server clamps values and rejects invalid JSON |
+
+Example direct write call:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
+  -Headers @{ 'X-Local-Session-Monitor' = '1' } -ContentType 'application/json' `
+  -Body '{"task":"demo","progress":10,"stage":"init","status":"running"}'
+```
+
+## Security and privacy
+
+- **Loopback only**: the service binds `127.0.0.1:<port>` and validates the `Host` header against `127.0.0.1:<port>` / `localhost:<port>` to prevent DNS rebinding.
+- **Same-origin write gate**: `POST` endpoints require an existing same-origin `Origin`/`Referer`, `Sec-Fetch-Site` of `same-origin`/`none` when present, custom header `X-Local-Session-Monitor: 1`, and `Content-Type: application/json`. No CORS headers are returned; `OPTIONS` returns 405.
+- **Input and response boundaries**: 64KB request-body limit (413), invalid/empty/non-object JSON 400, wrong content type 415, unknown routes 404; static serving exposes only `/` and `/index.html`. Responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`, `Cross-Origin-Resource-Policy: same-origin`, and CSP.
+- **Privacy**: `/api/health`, default snapshots, `sourceDetail`, startup logs, and footer never expose usernames, profile directories, repository paths, or internal addresses. Process command paths are redacted to `…\filename`; `git.repo` returns only the directory name. `state/` and `logs/` are runtime-only.
+- **Auto keep-warm command**: when enabled and configured, the service executes the saved command through the local shell on “possibly cooling / possibly cold” states (15s timeout, cooldown and per-session limits). It is not a sandbox; only configure commands you trust.
+- **Vulnerability reports**: follow `SECURITY.md`; use the repository host's private vulnerability reporting channel and do not publish exploitable details in a public issue.
+
+## Release and open-source hygiene
+
+- **License**: MIT (`LICENSE`); `LICENSING.md` records the single-license scope and the zero-third-party-runtime-dependency boundary.
+- **Bilingual docs**: `README.md` (Simplified Chinese) and `README.en.md` (English) link to each other at the top.
+- **Security and contribution docs**: `SECURITY.md`, `CONTRIBUTING.md`, and `LICENSING.md` live in the repository root.
+- **Release manifest**: `RELEASE_MANIFEST.md` separates the 16-file flat skill package (`SKILL.md` at ZIP root) from repository-governance files that ship with Git but are not required at runtime. Runtime files are zero-dependency and self-contained.
+- **Hygiene gate**: `node hygiene.mjs` / `npm run hygiene` checks required files, README language links and required sections, `SKILL.md` metadata, MIT license, security/licensing/contribution docs, empty default `repo`, `.gitignore` coverage, `.gitattributes` LF policy, and scans repository text for private patterns, forbidden residue, long numeric IDs, secrets, and `.env` files. `npm run check` runs `node --check` on scripts. GitHub Actions (`.github/workflows/ci.yml`) runs both; `npm run hooks` enables `.githooks/pre-commit`.
+- **Versioning**: `CHANGELOG.md` records V0.1; version remains fixed until a formal release.
+- **Release decision**: neutral product name + unofficial notice; auto keep-warm remains off by default with explicit high-risk warnings; the public repository URL and issue tracker link are for the publisher to add; the MIT copyright holder can be replaced before publication.
+
+## Self-test
+
+```powershell
+Set-Location <project-directory>
+node selftest.mjs
+npm run check
+npm run hygiene
+```
+
+`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **147 passed, 0 failed**. `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required.
+
+## Environment variables (testing or migration)
+
+- `LOCAL_SESSION_MONITOR_HOME`: self-contained skill/repository directory
+- `LOCAL_SESSION_MONITOR_PORT`: override listening port (default 47831, no auto-increment; shared by `launch.ps1`, `server.mjs`, and `report.mjs`)
+- `LOCAL_SESSION_MONITOR_REPO`: explicit monitored repository (none read when unset and `config.json.repo` is empty)
+- `DOUBAO_PROFILE_DIR`: override the Doubao profile directory
+- `DOUBAO_AGENT_WORKSPACE`: override the workspace containing `.sessions`
+- `DOUBAO_USER_DATA_DIR`: override the Doubao `User Data` root
+- `DOUBAO_SESSIONS_DIR`: override the `.sessions` trajectory root
+- `DOUBAO_LOCAL_STORAGE_DIR`: override the Doubao Local Storage directory
+- `DOUBAO_FRONTEND_LOG_DIR`: override the frontend log directory
+- `DOUBAO_LAUNCHER_IDB_DIR`: override the launcher IndexedDB directory
+- `DOUBAO_CATALOG_FIXTURE`: raw menu JSON fixture path (tests only)
+- `NODE_EXE`: Node executable path for `launch.ps1`
+- `CHROME_PATH`: headless Chromium/Chrome/Edge path for `selftest.mjs`
+
+## Known limits
+
+- Real account balance is not present in frontend logs or local caches; the dashboard marks it as locally unreadable and directs users to Doubao's own quota page.
+- Context usage is a local trajectory reconstruction estimate, not a server value; actual usage must be confirmed in Doubao. Over-window display is deliberately conservative and retains the raw estimate; the local estimation start-point shift is an empirical rule, not real Doubao compression/truncation.
+- Reference TTL is an empirical local value, not an official Doubao cache duration; hot-cache states are fuzzy warnings only. Auto keep-warm executes a local shell command and requires trusting the command.
+- Context reconstruction retains at most the latest 40,000 events (evicting the oldest 10,000) to bound memory; very long sessions may therefore undercount. Concurrent multi-session writes may delay switching due to a 6-second sticky window.
+- Security controls target browser cross-origin/CSRF/DNS-rebinding threats; they do not isolate other processes running under the same OS user. `state/` is runtime data and is never packaged.
+- Project cold requests enumerate processes through PowerShell `Win32_Process` and may take 2–4s; results are reused for one second.
+- Model catalog parsing depends on the local Doubao IndexedDB format; structure validation and stale fallback are provided, but a format change may require a parser update.
+- Frontend log coverage is limited to locally retained rolling logs (configured scan limit 14 files); older turns already rolled out of the logs cannot be counted. Frontend logs may contain usage events without a balance field.
+- Resource numbers are measured on an idle Windows host over short windows; generation activity or expanded hardware sampling increases CPU. Background pause relies on browser `visibilitychange`.
+
+## Maintenance red lines
+
+1. Target only the Doubao desktop app; keep the scrub/privacy/long-ID/editor-name guards passing.
+2. Keep source and docs in this repository; never commit `state/`, `logs/`, `run/`, `dist/`, temporary files, or private configuration.
+3. Keep all sections collapsible; project/models/hardware default closed and lazy; hardware remains at the bottom.
+4. Separate read / estimate / stale / unknown honestly; never fabricate balance, context usage, multipliers, or real-time status; keep over-window honest and retain raw estimates; never label reference TTL as an official cache duration.
+5. Avoid per-second full reads of large files; keep log offset scanning, signature+TTL catalog gating, per-file model-selection caching, and mtime+15s trajectory discovery; default 1s polling remains adjustable with background pause.
+6. After code or doc changes, run `node selftest.mjs`, update both READMEs, `SKILL.md`, `CHANGELOG.md`, `RELEASE_MANIFEST.md`, and the user-level skill; temporary screenshots/directories must be cleaned in `finally`.
+7. Before committing, run `npm run check` and `npm run hygiene`; do not add runtime npm dependencies or commit secrets/private paths; keep the skill ZIP at 16 flat files with `SKILL.md` at the root.

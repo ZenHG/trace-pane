@@ -1,0 +1,19 @@
+{
+  "name": "local-session-monitor",
+  "version": "0.1.0",
+  "description": "Zero-dependency local dashboard for observing Doubao desktop session usage, model metadata, quota logs, and cache hints.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check selftest.mjs && node --check report.mjs && node --check hygiene.mjs",
+    "hygiene": "node hygiene.mjs",
+    "hooks": "git config core.hooksPath .githooks",
+    "test": "node selftest.mjs"
+  },
+  "dependencies": {}
+}

@@ -1,8 +1,8 @@
 # Release Manifest · Local Session Monitor V0.1
 
-本文件是公开仓库与发布包的唯一文件清单说明。仓库源码 = 下表「包含」文件；「排除」项只存在于本机运行目录，不得进入 Git 仓库或发布 ZIP。
+本文件是公开仓库与发布包的文件清单说明。**技能发布 ZIP 固定包含下表 16 个交付文件（平铺、根目录直接有 `SKILL.md`）**；仓库另含一组治理文件（双语英文 README、安全策略、许可说明、贡献指南、CI 与开源卫生门禁），随 Git 仓库分发但不进入技能 ZIP。运行期 `state/`、`logs/`、`run/`、`dist/` 与私有覆盖配置不得进入 Git 仓库或发布 ZIP。
 
-## 应包含（16 个交付文件）
+## 技能发布包应包含（16 个交付文件）
 
 | 文件 | 作用 |
 | --- | --- |
@@ -23,6 +23,20 @@
 | `.gitignore` | 排除运行期状态、日志、临时文件、`dist/` |
 | `RELEASE_MANIFEST.md` | 本发布文件清单与发布决定 |
 
+## 仓库治理文件（随 Git 分发，不进入技能 ZIP）
+
+| 文件 | 作用 |
+| --- | --- |
+| `README.en.md` | English README（与 `README.md` 顶部互链，覆盖启动、端口占用、口径、接口、安全、开源卫生、自检与已知边界） |
+| `SECURITY.md` | 安全策略、私有漏洞报告渠道、范围与硬边界（中英文） |
+| `LICENSING.md` | 单一 MIT 许可范围、零第三方运行时依赖与商标边界说明 |
+| `CONTRIBUTING.md` | 贡献指南、开发流程、PR 检查清单与维护红线 |
+| `package.json` | 零依赖脚本入口（`check` / `hygiene` / `hooks` / `start` / `test`）与 MIT 元数据；`dependencies` 为空 |
+| `hygiene.mjs` | 离线开源卫生门禁：文件清单、双语文档、SKILL 元数据、许可/安全/贡献文档、默认配置、忽略规则、禁用词/隐私/长数字 ID/密钥扫描 |
+| `.gitattributes` | 统一文本 LF 换行，二进制/压缩包按 binary 处理 |
+| `.github/workflows/ci.yml` | GitHub Actions：执行 `npm run check` 与 `npm run hygiene` |
+| `.githooks/pre-commit` | 可选本地提交前卫生门禁（`npm run hooks` 启用） |
+
 ## 应排除（不进入 Git / 压缩包）
 
 - `state/`：运行期缓存（会话指标、目录缓存、日志扫描偏移、热缓存状态与配置），含本机路径/会话轨迹引用，**必须排除**。
@@ -36,7 +50,7 @@
 ## 自包含技能包（V0.1）
 
 - 上传豆包自定义技能时，使用 `dist\local-session-monitor\` 文件夹或 `dist\local-session-monitor-skill-V0.1.zip`。
-- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: local-session-monitor`，`description` 167 字符，整包 < 16MB。
+- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: local-session-monitor`，`description` 154 字符，整包 < 16MB。技能 ZIP 保持 16 个文件平铺；仓库治理文件不进入 ZIP。
 - 包内 `launch.ps1`、`server.mjs`、`index.html` 等同级平铺，自包含运行；不依赖外部工作区路径。可用 `LOCAL_SESSION_MONITOR_HOME` 指定包目录，或由技能自动探测常见位置。
 
 ## 首启行为

@@ -9,7 +9,7 @@
 ### 产品命名与发布形态
 
 - 公开名称定为 **本地会话观测台 / Local Session Monitor**，仓库与技能标识 `local-session-monitor`；移除“豆包监控 / Doubao Monitor”产品名，新增非官方声明（与字节跳动、豆包官方无关联）。
-- 交付结构为自包含平铺技能包：`SKILL.md` 位于根目录，与 `launch.ps1`、`server.mjs`、`index.html` 等同级；`name: local-session-monitor`、`description` 167 字符（≤ 300），可直接上传豆包工作作为自定义技能。
+- 交付结构为自包含平铺技能包：`SKILL.md` 位于根目录，与 `launch.ps1`、`server.mjs`、`index.html` 等同级；`name: local-session-monitor`、`description` 154 字符（≤ 300），可直接上传豆包工作作为自定义技能。
 - 写入门禁头与本地环境变量中性化：`X-Local-Session-Monitor: 1`、`LOCAL_SESSION_MONITOR_PORT` / `LOCAL_SESSION_MONITOR_REPO` / `LOCAL_SESSION_MONITOR_URL`，服务标识 `local-session-monitor`。
 - 新增 `install-autostart.ps1` / `uninstall-autostart.ps1`：可选把启动脚本注册到当前用户启动文件夹，登录后静默拉起服务，配合豆包右侧标签页/自定义工作台实现免指令快速打开。
 
@@ -30,6 +30,8 @@
 - 按需工程栏进程 `command` / `short` 的本机绝对路径（反斜杠、正斜杠盘符、UNC 与 POSIX 主目录）统一脱敏为 `…\文件名`；`git` 错误信息同样脱敏；已配置 `repo` 时 API 的 `git.repo` 仅回传目录名。
 - 自检夹具中的长数字会话 ID 全部替换为合成值（`fixture-conv-*`），并新增「15 位以上疑似长数字 ID」隐私守卫。
 - 新增 `LICENSE`（MIT）、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、`SKILL.md`；`selftest.mjs` 洗净/隐私守卫覆盖全部 16 个交付文件，并新增 `SKILL.md` 技能包结构基础校验。
+- 开源治理补强：新增英文 `README.en.md`（与中文 `README.md` 顶部互链）、`SECURITY.md`（私有漏洞报告与安全边界）、`LICENSING.md`（单一 MIT 与零第三方运行时依赖）、`CONTRIBUTING.md`、`package.json`（零依赖脚本）、`hygiene.mjs` 离线卫生门禁、`.gitattributes`（统一 LF）、`.github/workflows/ci.yml` 与 `.githooks/pre-commit`；`.gitignore` 补充 `.env*` / `*.pem` / `*.key`；`RELEASE_MANIFEST.md` 明确技能 ZIP 16 文件与仓库治理文件边界。
+- README 增加「端口选择与占用」：明确默认 47831 **不会自动顺延**，端口被其他程序占用时启动失败并提示日志；可通过 `config.json.port` 或 `LOCAL_SESSION_MONITOR_PORT` 修改，`launch.ps1` / `server.mjs` / `report.mjs` 与同源门禁共用该端口；若已有同一看板实例则输出 `MONITOR_ALREADY_RUNNING`。
 
 ### 功能与口径
 
@@ -53,4 +55,6 @@
 ### 自检
 
 - 覆盖生产服务健康/安全/隐私回归、写入门禁、请求体上限、路径穿越、gzip、四分类懒加载、模型与日志实读、上下文双轨与超窗渲染、热缓存面板与预设点击、采样频率面板与后台暂停、模型目录解析与 stale 降级、真实子进程路径脱敏、`SKILL.md` 结构校验、交付文件洗净/隐私/长数字 ID/编辑器名守卫。
+- 新增离线 `hygiene.mjs`（`npm run hygiene`）与 `npm run check`：校验双语文档互链与必需章节、SKILL 元数据、MIT 许可/安全/贡献文档、默认 `repo` 为空、忽略规则、LF 策略，以及仓库文本的禁用词、隐私模式、长数字 ID、密钥与 `.env` 扫描；CI 执行语法检查与卫生门禁。
+- 自检兼容当前会话实时状态变化：仅有免费/0 点轮时 `latestCharged` 保持为空且卡片显示「最近一轮实读（本会话暂无计费轮）」；已发生估算起点前移时统计断言仍匹配「估算起点前移 N 次（本地重建口径…）」文案。有计费轮时的主数字与隔离夹具覆盖不变。
 - 最终实测：见 README「自检」章节（真实 passed / failed 与耗时）。

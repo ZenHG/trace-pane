@@ -281,9 +281,11 @@ check('真实额度：全部日志中最近一条（可能属于其它会话）�
   `latest=${usage.latest?.convId === uc.convId ? '当前会话' : '其它会话'} ${usage.latest?.total} 点 · updates=${usage.latest?.updates}`);
 check('真实额度：最近计费轮消耗取最近计费轮 latestCharged，免费/减免轮不把主数字冲成 0（当前会话无记录时为空不伪造）',
   hasCurrentUsage
-    ? (!!uc.latestCharged && uc.latestCharged.total > 0 && uc.latestCharged.free === false && uc.latestCharged.convId === uc.convId &&
-       (uc.latest.messageId === uc.latestCharged.messageId || (uc.latest.free === true && uc.latest.total === 0 && uc.latest.recv >= uc.latestCharged.recv)) &&
-       near(uc.latestCharged.total, (uc.latestCharged.packages || []).reduce((a, p) => a + (p.amount || 0), 0)))
+    ? (uc.chargedCount > 0
+      ? (!!uc.latestCharged && uc.latestCharged.total > 0 && uc.latestCharged.free === false && uc.latestCharged.convId === uc.convId &&
+         (uc.latest.messageId === uc.latestCharged.messageId || (uc.latest.free === true && uc.latest.total === 0 && uc.latest.recv >= uc.latestCharged.recv)) &&
+         near(uc.latestCharged.total, (uc.latestCharged.packages || []).reduce((a, p) => a + (p.amount || 0), 0)))
+      : (!uc.latestCharged && uc.latest?.free === true && uc.latest.total === 0 && uc.total === 0))
     : (!uc.latestCharged && uc.total === 0),
   `latest=${uc.latest?.messageId} ${uc.latest?.total} 点 ${uc.latest?.primaryTypeLabel} · latestCharged=${uc.latestCharged?.messageId} ${uc.latestCharged?.total} 点 ${uc.latestCharged?.primaryTypeLabel} · filesOnDisk=${usage.coverage?.filesOnDisk}`);
 
@@ -510,7 +512,7 @@ if (fs.existsSync(CHROME)) {
     (heroHtml.match(/class="stat-n"/g) || []).length >= 2 &&
     /<span>窗口内活跃轨迹 <b class="stat-n">[\d,]+<\/b> 条 · 整会话共 <b class="stat-n">[\d,]+<\/b> 条事件/.test(heroHtml) &&
     !/次压缩重置/.test(heroHtml) && !/次截断/.test(heroHtml) && !/最近压缩/.test(heroHtml) && !/截平/.test(heroHtml) &&
-    heroHtml.includes('上下文重建') && heroHtml.includes('估算起点前移（本地重建口径，非豆包真实压缩/截断）') &&
+    heroHtml.includes('上下文重建') && /估算起点前移(?: \d+ 次)?（本地重建口径，非豆包真实压缩\/截断）/.test(heroHtml) &&
     heroHtml.includes('估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断') &&
     /\.ctx-foot b\.stat-n\{[^}]*color:#7dd3fc[^}]*background:rgba\(56,189,248,\.13\)/.test(dom),
     `stat-n × ${(heroHtml.match(/class="stat-n"/g) || []).length} · ${shortText((heroHtml.match(/<span>窗口内活跃轨迹[\s\S]*?<\/span><\/div>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 140)}`);
@@ -535,8 +537,9 @@ if (fs.existsSync(CHROME)) {
   const tileSub = ((heroHtml.match(/<div class="k">最近计费轮消耗<\/div>[\s\S]*?<div class="s">([^<]*)/) || [])[1] || '');
   const expectTile = uc.latestCharged ? String(uc.latestCharged.total) : '—';
   const tileOk = hasCurrentUsage
-    ? (!!uc.latestCharged && (tileVal === expectTile || Number(tileVal) > 0) && /最近计费轮实读/.test(tileSub) &&
-       doubaoHtml.includes('最近计费轮消耗') && doubaoHtml.includes('最近计费轮消耗构成'))
+    ? (uc.latestCharged
+      ? ((tileVal === expectTile || Number(tileVal) > 0) && /最近计费轮实读/.test(tileSub))
+      : ((tileVal === '0' || tileVal === '—') && /暂无计费轮/.test(tileSub)))
     : (tileVal === '—' && /暂无消耗记录|—/.test(tileSub));
   check('额度消耗卡：主口径前端日志实读（最近计费轮消耗 = 最近计费轮，不被其后的免费轮冲成 0；累计 + 日志覆盖；无记录时显示 — 不伪造），余额本地不可读（日志不含余额）；本地估算折叠为辅助',
     doubaoHtml.includes('实读 · 豆包前端日志') && doubaoHtml.includes('最近计费轮消耗') && doubaoHtml.includes('本会话累计') &&

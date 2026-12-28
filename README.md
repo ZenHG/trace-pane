@@ -1,5 +1,7 @@
 # 本地会话观测台 · Local Session Monitor（V0.1）
 
+简体中文 · [English](README.en.md)
+
 独立第三方本地看板，适配豆包桌面端：零 npm 依赖的 Node 服务 + 单文件 HTML 看板，仅监听 `127.0.0.1:47831`。**V0.1 为当前唯一公开版本号；正式发布后的更新才递增版本号。**
 
 > **非官方声明**：本项目为独立第三方开源工具，与字节跳动、豆包官方无关联，未获其授权、认可或赞助；“豆包”仅用于客观说明所兼容/读取的桌面端对象，不代表官方产品。请勿将本项目称为“豆包官方监控”或暗示官方关系。
@@ -20,12 +22,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall-autostart.ps1
 
 浏览器打开 `http://127.0.0.1:47831/`，或在豆包右侧工作区标签中直接查看。
 
+### 端口选择与占用
+
+- 默认端口为 `47831`，**不会自动顺延**。若端口已被其他程序占用，`server.mjs` 会输出 `[monitor] port 47831 already in use` 并退出；`launch.ps1` 健康检查超时后返回失败，并打印 `logs\server.err.log` 尾部便于排查。
+- 若占用者是已经在运行的本地会话观测台，`launch.ps1` 会先检测到 `/api/health` 并输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>`，不会重复启动第二个实例。
+- 需要换端口时，在启动前修改 `config.json` 的 `port`，或设置环境变量 `LOCAL_SESSION_MONITOR_PORT=<新端口>`（环境变量优先于 config）。`launch.ps1`、`server.mjs`、`report.mjs` 与页面同源请求共用这个端口；Host/Origin 写入门禁也绑定实际端口，请通过新端口地址打开看板。
+- 本工具只绑定 `127.0.0.1` 回环地址，不监听局域网或公网；切换端口不会改变“仅本机可访问”的边界。
+
 **不用每次发指令打开看板**：
 
 1. 首次运行 `launch.ps1`；需要长期免启动命令时运行一次 `install-autostart.ps1`，之后登录即后台可用（仅当前用户启动文件夹快捷方式，`uninstall-autostart.ps1` 可撤销）。
 2. 服务常驻后，豆包右侧工作区标签页点击 `+` 输入 `http://127.0.0.1:47831/` 打开；豆包右侧标签页按会话保留，切换任务会自动恢复。
 3. 更顺手的固定入口：在豆包工作「工作台 → 创建/自定义工作台」把本项目自带的 `SKILL.md`（自包含技能包）设为预装技能并保存为个人工作台，之后从左上角工作台列表一键进入。
-4. 把本目录（或发布包内的 `dist\local-session-monitor\` 文件夹 / ZIP）上传为豆包自定义技能后，技能会引导 Agent 在需要时自动确保服务运行并打开右侧标签，无需用户手输启动指令。
+4. 把技能发布目录 `dist\local-session-monitor\`（或对应 ZIP）上传为豆包自定义技能后，技能会引导 Agent 在需要时自动确保服务运行并打开右侧标签，无需用户手输启动指令（发布目录只含 16 个技能交付文件，不包含仓库治理文档）。
 
 `report.mjs` 可推送构建/测试进度：
 
@@ -139,12 +148,16 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 
 ## 发布与开源卫生
 
-- **许可证**：MIT（见 `LICENSE`）；当前版权署名为通用 `local-session-monitor contributors`（发布前可替换为真实作者/主体署名）。
+- **许可证**：MIT（见 `LICENSE`）；当前版权署名为通用 `local-session-monitor contributors`（发布前可替换为真实作者/主体署名）。`LICENSING.md` 说明单许可证范围与零第三方运行时依赖边界。
+- **安全策略**：见 `SECURITY.md`：漏洞请通过仓库托管平台的私有漏洞报告渠道提交，不要在公开 Issue 中披露可直接利用的细节；支持版本为 V0.1 及 `main` 分支。
+- **贡献指南**：见 `CONTRIBUTING.md`：零 npm 依赖、仅回环监听、不改采集/计算口径、改文案或接口需同步 README（中英文）/SKILL/CHANGELOG/selftest，并运行 `npm run check`、`npm run hygiene`、`node selftest.mjs`。
+- **双语文档**：`README.md`（简体中文）与 `README.en.md`（English）顶部互相链接；英文版覆盖启动、端口占用、分类、口径、接口、安全、开源卫生、自检与环境变量。
 - **版本记录**：见 `CHANGELOG.md`（当前公开版 V0.1；正式发布后的更新再递增版本号）。
-- **发布包清单**：见 `RELEASE_MANIFEST.md`（16 个交付文件：源码/脚本/自包含 `SKILL.md`/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。
-- **自包含技能包**：`SKILL.md` 位于本目录根，与 `launch.ps1`、`server.mjs` 等同级；上传豆包技能时把本目录内容打成 ZIP（`SKILL.md` 在 ZIP 根，`name: local-session-monitor`，`description` 167 字符 ≤ 300，整包远小于 16MB），或在 `dist\local-session-monitor\` / `dist\local-session-monitor-skill-V0.1.zip` 取打包结果。包内脚本按“与 SKILL.md 同目录”自包含运行，无需依赖外部工作区。
-- **纯本地零依赖**：仅使用 Node 内置模块（`http/https/fs/path/os/zlib/crypto/child_process` 等），无 npm 包、无第三方源码拷贝；无头 Chromium 仅用于自检（不随发布包分发）。
-- **洗净与隐私扫描**：`selftest.mjs` 对全部 16 个交付文件（含 `SKILL.md`、`LICENSE`、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、自动启动脚本）执行非豆包痕迹扫描（词表 base64 存放）与本机隐私模式扫描；目录级另做全量零命中复核。
+- **发布包清单**：见 `RELEASE_MANIFEST.md`（自包含技能 ZIP 保持 16 个文件平铺：源码/脚本/自包含 `SKILL.md`/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。仓库治理文件（`README.en.md`、`SECURITY.md`、`LICENSING.md`、`CONTRIBUTING.md`、`package.json`、`hygiene.mjs`、`.gitattributes`、`.github/workflows/ci.yml`、`.githooks/pre-commit`）随 Git 仓库分发，不改变技能 ZIP 的运行文件集合。
+- **自包含技能包**：`SKILL.md` 位于技能发布目录根，与 `launch.ps1`、`server.mjs` 等同级；上传豆包自定义技能时，请把 `dist\local-session-monitor\` 的 16 个交付文件平铺打成 ZIP（或直接使用 `dist\local-session-monitor-skill-V0.1.zip`，`SKILL.md` 在 ZIP 根，`name: local-session-monitor`，`description` 154 字符 ≤ 300，整包远小于 16MB），不要把仓库根目录的治理文档一并打进去。包内脚本按“与 SKILL.md 同目录”自包含运行，无需依赖外部工作区。
+- **纯本地零依赖**：仅使用 Node 内置模块（`http/https/fs/path/os/zlib/crypto/child_process` 等），无 npm 包、无第三方源码拷贝；`package.json` 仅声明脚本与许可证，`dependencies` 为空，无需 `npm install`；无头 Chromium 仅用于自检（不随发布包分发）。
+- **开源卫生门禁**：`hygiene.mjs`（`npm run hygiene`）检查必需文件、双语 README 互链与章节、`SKILL.md` 元数据、MIT 许可证、安全/许可/贡献文档、`config.json` 默认 `repo` 为空、`.gitignore` 排除规则、`.gitattributes` 统一 LF、无 `.env`/私钥/私有模式与长数字 ID 残留；本地可用 `npm run hooks` 启用 `.githooks/pre-commit`，GitHub Actions（`.github/workflows/ci.yml`）执行 `npm run check` 与 `npm run hygiene`。
+- **洗净与隐私扫描**：`selftest.mjs` 对全部 16 个技能交付文件（含 `SKILL.md`、`LICENSE`、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、自动启动脚本）执行非豆包痕迹扫描（词表 base64 存放）与本机隐私模式扫描；`hygiene.mjs` 另对仓库治理文件与根目录文本做同类扫描，目录级做全量零命中复核。
 - **发布决定与残余事项**：已采用中性名称「本地会话观测台 / Local Session Monitor」+ 非官方声明；自动保温保留但默认关闭并有高风险提示/门禁（公开商店上架版建议移除）；公开仓库地址与 Issues 入口待发布者补充；`LICENSE` 版权主体可替换为真实姓名/组织；公开上架技能或插件需企业资质，当前路径为本地开源工具 + 自包含自定义技能。
 
 ## 自检
@@ -152,7 +165,11 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 ```powershell
 Set-Location <本目录>
 node selftest.mjs
+npm run check
+npm run hygiene
 ```
+
+`node selftest.mjs` 面向当前 Windows 本机环境（只读生产服务 + 临时隔离实例 + 无头 Chromium）；`npm run check` 做脚本语法检查，`npm run hygiene` 做离线开源卫生门禁（零 npm 依赖，无需 `npm install`）。
 
 最近一次实测：**147 passed, 0 failed**。覆盖：
 
@@ -164,7 +181,7 @@ node selftest.mjs
 ## 环境变量（测试或迁移用）
 
 - `LOCAL_SESSION_MONITOR_HOME`：自包含技能包/仓库目录（`SKILL.md` 与 `launch.ps1` 所在目录；用于技能定位）
-- `LOCAL_SESSION_MONITOR_PORT`：覆盖监听端口
+- `LOCAL_SESSION_MONITOR_PORT`：覆盖监听端口（默认 47831，不会自动顺延；`launch.ps1`、`server.mjs`、`report.mjs` 共用）
 - `LOCAL_SESSION_MONITOR_REPO`：显式指定监测仓库（不设且 `config.json.repo` 为空时不读取任何仓库）
 - `DOUBAO_PROFILE_DIR`：覆盖豆包 Profile 目录（默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *`）
 - `DOUBAO_AGENT_WORKSPACE`：覆盖豆包 Agent 工作区（含 `.sessions`；默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *\.doubao\agent_mode\workspace`，适配源码放在任意仓库/技能目录）
@@ -197,4 +214,5 @@ node selftest.mjs
 3. 所有大栏可点击开合；工程 / 模型 / 硬件默认关闭，展开才读取；硬件始终置底。
 4. 实读与估算分开标注：实读（模型选择、思考强度、发送记录采样（前端日志）、前端日志额度事件）/ 估算（当前上下文用量、上下文构成、速率、TTFT、热缓存）/ 过期（stale）/ 未知（窗口未知、余额本地不可读（日志不含余额）、未命中目录）都必须明确标注，不伪造余额、上下文、倍率或实时性；上下文超窗诚实显示「估算超窗」并保留原始估算，不做 100% 截平或伪截断/压缩计数；热缓存明确标注参考 TTL 为本地经验值、非豆包官方缓存时长。
 5. 不增加每秒大文件全量读取：日志走偏移增量扫描，目录走签名 + TTL 门槛，模型选择走 per-file 签名缓存，轨迹目录遍历走 mtime + 15s 兜底；前端默认 1s 轮询可调（0.5–3600s）且后台暂停。
-6. 改完代码或文档运行 `node selftest.mjs`，并同步本文件与用户级 Skill；自检产生的截图/隔离目录必须落系统临时目录并在 `finally` 清理，不得在 `%TEMP%` 或工作区留下固定截图/垃圾文件。
+6. 改完代码或文档运行 `node selftest.mjs`，并同步本文件（中英文）、`SKILL.md`、`CHANGELOG.md`、`RELEASE_MANIFEST.md` 与用户级 Skill；自检产生的截图/隔离目录必须落系统临时目录并在 `finally` 清理，不得在 `%TEMP%` 或工作区留下固定截图/垃圾文件。
+7. 提交前运行 `npm run check` 与 `npm run hygiene`；不要引入 npm 运行时依赖，不要提交 `state/`、`logs/`、`run/`、`dist/`、`.env*`、私钥或本机私有路径；技能发布 ZIP 继续保持根目录直接包含 `SKILL.md` 的 16 文件平铺结构。

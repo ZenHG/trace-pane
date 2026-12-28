@@ -1,0 +1,150 @@
+#!/usr/bin/env node
+/**
+ * Offline open-source hygiene gate for Local Session Monitor.
+ * Zero dependencies; run with `node hygiene.mjs` or `npm run hygiene`.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const coreFiles = [
+  'server.mjs', 'index.html', 'models.json', 'config.json', 'launch.ps1', 'stop.ps1',
+  'install-autostart.ps1', 'uninstall-autostart.ps1', 'report.mjs', 'selftest.mjs',
+  'SKILL.md', 'README.md', 'CHANGELOG.md', 'LICENSE', '.gitignore', 'RELEASE_MANIFEST.md',
+];
+const governanceFiles = [
+  'README.en.md', 'SECURITY.md', 'LICENSING.md', 'CONTRIBUTING.md', 'package.json',
+  'hygiene.mjs', '.gitattributes', '.github/workflows/ci.yml', '.githooks/pre-commit',
+];
+const skipDirs = new Set(['.git', 'dist', 'state', 'logs', 'run', 'node_modules']);
+const textExt = new Set(['.md', '.mjs', '.js', '.cjs', '.json', '.html', '.ps1', '.yml', '.yaml', '.txt', '.sh', '']);
+
+// Same encoded lists used by the self-test guards, kept base64 at rest so this
+// file does not reintroduce forbidden terms or local identifiers.
+const SCRUB_RE = new RegExp(Buffer.from('XGIoPzphbnRpZ3Jhdml0eXxhbnRpW1xzXy1dP2dyYXZpdHl8YWd5Wy1fXT9kYXJ0fGFneXxnZW1pbml8Y2xhdWRlfG9wZW5haXxvcGVuW1xzXy1dP2FpfGNoYXRncHR8Z3B0fGFudGhyb3BpY3xjb3BpbG90fGNvZGV4fHdpbmRzdXJmKVxifOWklumDqOWPguiAg3zlpJbpg6jkvJror5185aSW6YOo5qih5Z6LfOWPguiAg+aPkuS7tnzlpJbpg6jmj5Lku7Y=', 'base64').toString('utf8'), 'i');
+const PRIVACY_RE = new RegExp(Buffer.from('QWRtaW5pc3RyYXRvcnxQcm9maWxlIDR8bmV4dF9nYW1lX3NlZWQ=', 'base64').toString('utf8'), 'i');
+const SECRET_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:api[_-]?key|secret|token)\s*[:=]\s*["'][A-Za-z0-9_\-]{20,}["']/i;
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+function check(name, ok, detail = '') {
+  if (ok) {
+    passed += 1;
+    console.log(`PASS  ${name}${detail ? ` — ${detail}` : ''}`);
+  } else {
+    failed += 1;
+    failures.push(name);
+    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+function read(rel) {
+  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+}
+
+function walk(dir, out = []) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === '.git' && dir === ROOT) continue;
+    if (ent.isDirectory()) {
+      if (skipDirs.has(ent.name)) continue;
+      walk(path.join(dir, ent.name), out);
+    } else {
+      const rel = path.relative(ROOT, path.join(dir, ent.name)).replace(/\\/g, '/');
+      const ext = path.extname(ent.name).toLowerCase();
+      if (textExt.has(ext)) out.push(rel);
+    }
+  }
+  return out;
+}
+
+// 1. Required files
+const missingAll = [...coreFiles, ...governanceFiles].filter((f) => !fs.existsSync(path.join(ROOT, f)));
+check(`Required files exist (${coreFiles.length} skill files + ${governanceFiles.length} governance files)`, missingAll.length === 0, missingAll.join(', '));
+
+// 2. No stray secret/env files in tracked scope
+const stray = fs.readdirSync(ROOT).filter((n) => /^\.env(?:\.|$)/i.test(n) || /\.(?:pem|key)$/i.test(n));
+check('No .env or private key files at repository root', stray.length === 0, stray.join(', '));
+
+// 3. SKILL.md metadata
+const skillText = fs.existsSync(path.join(ROOT, 'SKILL.md')) ? read('SKILL.md') : '';
+const fmMatch = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+const fm = fmMatch ? fmMatch[1] : '';
+const nameMatch = fm.match(/^name:\s*(.+)$/m);
+const descMatch = fm.match(/^description:\s*(.+)$/m);
+const desc = descMatch ? descMatch[1].trim() : '';
+check('SKILL.md frontmatter name=local-session-monitor and description 1–300 chars',
+  nameMatch?.[1]?.trim() === 'local-session-monitor' && desc.length >= 1 && desc.length <= 300,
+  `name=${nameMatch?.[1]?.trim() || '—'} descriptionLen=${desc.length}`);
+check('SKILL.md includes unofficial notice', /非官方/.test(skillText) && /未获.*授权|无关联/.test(skillText));
+
+// 4. Bilingual README and required sections
+const readmeZh = fs.existsSync(path.join(ROOT, 'README.md')) ? read('README.md') : '';
+const readmeEn = fs.existsSync(path.join(ROOT, 'README.en.md')) ? read('README.en.md') : '';
+check('README.md and README.en.md cross-link each other',
+  readmeZh.includes('(README.en.md)') && readmeEn.includes('(README.md)'));
+check('README.md contains Chinese quick-start, port, security, and hygiene sections',
+  ['## 启动、快速打开与自动启动', '### 端口选择与占用', '## 安全与隐私', '## 发布与开源卫生', '## 自检'].every((h) => readmeZh.includes(h)));
+check('README.en.md contains English quick-start, port, security, and hygiene sections',
+  ['## Quick start', '### Port selection and conflicts', '## Security and privacy', '## Release and open-source hygiene', '## Self-test'].every((h) => readmeEn.includes(h)));
+check('README documents that port 47831 does not auto-increment',
+  readmeZh.includes('不会自动顺延') && /does not auto-increment|does not auto-shift/i.test(readmeEn) && readmeZh.includes('LOCAL_SESSION_MONITOR_PORT') && readmeEn.includes('LOCAL_SESSION_MONITOR_PORT'));
+
+// 5. License, security, contribution docs
+const licenseText = fs.existsSync(path.join(ROOT, 'LICENSE')) ? read('LICENSE') : '';
+const licensingText = fs.existsSync(path.join(ROOT, 'LICENSING.md')) ? read('LICENSING.md') : '';
+const securityText = fs.existsSync(path.join(ROOT, 'SECURITY.md')) ? read('SECURITY.md') : '';
+const contributingText = fs.existsSync(path.join(ROOT, 'CONTRIBUTING.md')) ? read('CONTRIBUTING.md') : '';
+check('LICENSE is MIT with copyright line', /^MIT License\s*\n\s*\nCopyright \(c\) \d{4} /.test(licenseText));
+check('LICENSING.md documents MIT scope and zero runtime dependencies',
+  licensingText.includes('MIT') && /Zero runtime npm dependencies/i.test(licensingText));
+check('SECURITY.md contains private vulnerability reporting and scope',
+  /Report a vulnerability/i.test(securityText) && /127\.0\.0\.1/.test(securityText) && /自动保温|keep-warm/i.test(securityText));
+check('CONTRIBUTING.md describes verification commands and zero-dependency rule',
+  contributingText.includes('npm run check') && contributingText.includes('npm run hygiene') && /zero-runtime-dependency/i.test(contributingText));
+
+// 6. Package and config hygiene
+let pkg = null;
+try { pkg = JSON.parse(read('package.json')); } catch {}
+check('package.json: private, MIT, ESM, zero dependencies, check/hygiene scripts',
+  !!pkg && pkg.private === true && pkg.license === 'MIT' && pkg.type === 'module' &&
+  Object.keys(pkg.dependencies || {}).length === 0 && !pkg.devDependencies &&
+  !!pkg.scripts?.check && !!pkg.scripts?.hygiene && !!pkg.scripts?.test);
+let cfg = null;
+try { cfg = JSON.parse(read('config.json')); } catch {}
+check('config.json defaults ship with empty repo', !!cfg && cfg.repo === '');
+
+// 7. Ignore and line-ending rules
+const gitignore = read('.gitignore');
+const ignoreNeeds = ['state/', 'logs/', 'run/', 'dist/', 'node_modules/', '.env', '*.zip', '*.log'];
+check('.gitignore covers runtime state, build output, logs, dependencies, secrets, and archives',
+  ignoreNeeds.every((p) => gitignore.split(/\r?\n/).some((line) => line.trim() === p)));
+const gitattributes = fs.existsSync(path.join(ROOT, '.gitattributes')) ? read('.gitattributes') : '';
+check('.gitattributes normalizes text files to LF', /^\*\s+text=auto\s+eol=lf\s*$/m.test(gitattributes));
+
+// 8. CHANGELOG and RELEASE_MANIFEST consistency
+const changelog = exists('CHANGELOG.md') ? read('CHANGELOG.md') : '';
+const manifest = exists('RELEASE_MANIFEST.md') ? read('RELEASE_MANIFEST.md') : '';
+check('CHANGELOG.md records V0.1 without introducing another public version',
+  changelog.includes('V0.1') && !/\bV0\.[2-9]\b/.test(changelog));
+check('RELEASE_MANIFEST.md keeps the 16-file flat skill package and lists governance files',
+  manifest.includes('16 个交付文件') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs'));
+
+// 9. Scan all repository text files (excluding runtime/build dirs) for privacy/forbidden residue
+function exists(rel) { return fs.existsSync(path.join(ROOT, rel)); }
+const textFiles = walk(ROOT);
+const dirty = textFiles.filter((f) => SCRUB_RE.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+check(`Forbidden residue scan across repository text files (${textFiles.length} files)`, dirty.length === 0, dirty.join(', '));
+const privacyHits = textFiles.filter((f) => PRIVACY_RE.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+check(`Privacy pattern scan across repository text files (${textFiles.length} files)`, privacyHits.length === 0, privacyHits.join(', '));
+const longIdHits = textFiles.filter((f) => /\b\d{15,}\b/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+check('No 15+ digit numeric-looking session/message IDs in repository text files', longIdHits.length === 0, longIdHits.join(', '));
+const secretHits = textFiles.filter((f) => SECRET_RE.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+check('No private key blocks or hard-coded secret literals in repository text files', secretHits.length === 0, secretHits.join(', '));
+
+console.log(`\n===== HYGIENE RESULT: ${passed} passed, ${failed} failed =====`);
+if (failed) {
+  console.error('Failed checks: ' + failures.join('; '));
+  process.exitCode = 1;
+}
