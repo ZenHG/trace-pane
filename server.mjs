@@ -952,11 +952,160 @@ function readFrontendSendHistory(cid) {
   return { available: true, file, last: rec.last, recentSends: rec.count };
 }
 
+// Normalize model keys/names across sources: catalog keys look like person-deepseek-v4-1-flash-261017,
+// billing keys look like deepseek-v4.1-flash, and labels look like "DeepSeek V4.1 Flash".
+function normalizeModelToken(v) {
+  return String(v == null ? '' : v).trim().toLowerCase()
+    .replace(/^person[_-]?/, '')
+    .replace(/[-_.]?\d{6}$/, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+function modelTokenSet(keys, names) {
+  const out = new Set();
+  const push = (v) => {
+    const raw = String(v == null ? '' : v).trim().toLowerCase();
+    if (raw) out.add(raw);
+    const norm = normalizeModelToken(v);
+    if (norm) out.add('n:' + norm);
+  };
+  for (const v of Array.isArray(keys) ? keys : [keys]) push(v);
+  for (const v of Array.isArray(names) ? names : [names]) push(v);
+  return out;
+}
+function sameModelIdentity(aKeys, aNames, bKeys, bNames) {
+  const a = modelTokenSet(aKeys, aNames);
+  const b = modelTokenSet(bKeys, bNames);
+  if (!a.size || !b.size) return false;
+  for (const t of a) if (b.has(t)) return true;
+  return false;
+}
+function findCatalogMatch(keys, names) {
+  const cat = catalogState.catalog || readBundledCatalog();
+  const list = Array.isArray(cat.models) ? cat.models : [];
+  const ks = (Array.isArray(keys) ? keys : [keys]).map((x) => String(x == null ? '' : x).trim()).filter(Boolean);
+  let hit = ks.length ? list.find((m) => ks.includes(m.key)) : null;
+  if (!hit) hit = list.find((m) => sameModelIdentity([m.key], [m.name], keys, names));
+  return hit || null;
+}
+function latestUsageModelForConversation(cid) {
+  if (!cid) return { available: false, note: '当前会话未知，无法读取计费模型' };
+  let latest = null, charged = null;
+  for (const m of logScan.messages.values()) {
+    if (!m || m.convId !== cid) continue;
+    const keys = Array.isArray(m.modelKeys) ? m.modelKeys : [];
+    const names = Array.isArray(m.modelNames) ? m.modelNames : [];
+    if (!keys.length && !names.length) continue;
+    if (!latest || (m.lastRecv || 0) >= (latest.lastRecv || 0)) latest = m;
+    const isCharged = m.total != null && Number(m.total) > 0 && !m.free;
+    if (isCharged && (!charged || (m.lastRecv || 0) >= (charged.lastRecv || 0))) charged = m;
+  }
+  const pick = charged || latest;
+  if (!pick) return { available: false, note: '当前会话前端日志暂无模型计费字段（commerce_model_data_v1）' };
+  const keys = Array.isArray(pick.modelKeys) ? pick.modelKeys.slice() : [];
+  const names = Array.isArray(pick.modelNames) ? pick.modelNames.slice() : [];
+  return {
+    available: true, modelKeys: keys, modelNames: names,
+    modelKey: keys[0] || null, modelName: names[0] || null,
+    recv: pick.lastRecv || null, messageId: pick.messageId || null,
+    fromCharged: pick === charged, free: !!pick.free, total: pick.total != null ? pick.total : null,
+    note: pick === charged ? '取本会话最近计费轮' : '本会话暂无计费轮，取最近一条消耗轮',
+  };
+}
+function buildModelRouteSnapshot(modelSel, sample, now = Date.now()) {
+  const cid = currentConversationId();
+  const selCat = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
+  const selKeys = modelSel && modelSel.available && modelSel.key ? [modelSel.key] : [];
+  const selNames = [selCat && selCat.name, modelSel && modelSel.label].filter(Boolean);
+  const selectedReady = !!(modelSel && modelSel.available && modelSel.key);
+  const sent = sample && sample.available ? {
+    key: sample.modelKey || null, name: sample.modelName || null,
+    sentAt: sample.sentAt || null, conversationId: sample.conversationId || null,
+    scope: sample.sampleScope || null,
+  } : null;
+  const billing = latestUsageModelForConversation(cid);
+  const sentCat = sent ? findCatalogMatch([sent.key], [sent.name]) : null;
+  const billingCat = billing.available ? findCatalogMatch(billing.modelKeys, billing.modelNames) : null;
+  const sentVsSelected = !!(selectedReady && sent && !sameModelIdentity(selKeys, selNames, [sent.key], [sent.name]));
+  const billingVsSelected = !!(selectedReady && billing.available && !sameModelIdentity(selKeys, selNames, billing.modelKeys, billing.modelNames));
+  const billingVsSent = !!(sent && billing.available && !sameModelIdentity([sent.key], [sent.name], billing.modelKeys, billing.modelNames));
+  const detected = !!(sentVsSelected || billingVsSelected);
+  let effectiveCatalog = selCat || null;
+  let windowSource = 'selected';
+  let windowModelName = selCat && selCat.name ? selCat.name : (modelSel && modelSel.label) || null;
+  let windowModelKey = selCat && selCat.key ? selCat.key : (modelSel && modelSel.key) || null;
+  if (detected) {
+    const actualCat = billingVsSelected ? billingCat : (sentVsSelected ? sentCat : null);
+    if (selCat && Number(selCat.window) > 0 && actualCat) {
+      effectiveCatalog = actualCat;
+      windowSource = billingVsSelected ? 'billing' : 'sent';
+      windowModelName = actualCat.name || null;
+      windowModelKey = actualCat.key || null;
+    } else if (selCat && Number(selCat.window) > 0) {
+      // The user selected a known model, but the actual routed/billed model is not in the catalog:
+      // do not silently keep using the selected model's window for an unknown actual model.
+      effectiveCatalog = null;
+      windowSource = 'route-unknown';
+      windowModelName = billingVsSelected ? (billing.modelName || billing.modelKey || null) : (sent ? (sent.name || sent.key || null) : null);
+      windowModelKey = billingVsSelected ? (billing.modelKey || null) : (sent ? (sent.key || null) : null);
+    } else {
+      // The selected entry itself is unknown in the catalog: keep the honest unknown-window behavior.
+      effectiveCatalog = null;
+      windowSource = 'selected-unknown';
+      windowModelName = selCat && selCat.name ? selCat.name : (modelSel && modelSel.label) || null;
+      windowModelKey = modelSel && modelSel.key ? modelSel.key : null;
+    }
+  }
+  const selLabel = (modelSel && (modelSel.label || modelSel.key)) || (selCat && (selCat.name || selCat.key)) || '—';
+  const parts = [];
+  if (sentVsSelected && sent) parts.push(`最近发送「${sent.name || sent.key || '—'}」与当前选择「${selLabel}」不一致`);
+  if (billingVsSelected && billing.available) parts.push(`最近计费「${billing.modelName || billing.modelKey || '—'}」与当前选择「${selLabel}」不一致`);
+  if (billingVsSent && sent && billing.available) parts.push(`最近计费「${billing.modelName || billing.modelKey || '—'}」与最近发送「${sent.name || sent.key || '—'}」不一致`);
+  let note;
+  if (detected) {
+    let tail = '';
+    if (windowSource === 'billing' || windowSource === 'sent') tail = `；上下文窗口改按${windowSource === 'billing' ? '最近计费模型' : '最近发送模型'}目录条目重算`;
+    else if (windowSource === 'route-unknown') tail = '；实际模型未命中模型目录，上下文窗口保持未知（不误用当前选择）';
+    else if (windowSource === 'selected-unknown') tail = '；当前所选模型未命中模型目录，窗口保持未知';
+    note = parts.join('；') + tail;
+  } else if (selectedReady && sent && billing.available) note = '当前选择、最近发送与最近计费模型一致';
+  else if (selectedReady && sent) note = '当前选择与最近发送模型一致；本会话暂无可核对的计费模型字段';
+  else if (selectedReady && billing.available) note = '当前选择与最近计费模型一致；本会话暂无发送采样记录';
+  else note = '暂无可核对的发送/计费模型记录';
+  const actualModel = detected ? {
+    name: billingVsSelected && billing.available ? (billing.modelName || billing.modelKey || null) : (sent ? (sent.name || sent.key || null) : null),
+    catalogKey: (windowSource === 'billing' || windowSource === 'sent') ? (effectiveCatalog && effectiveCatalog.key) || null : (billingVsSelected ? (billingCat && billingCat.key) || null : (sentCat && sentCat.key) || null),
+    window: effectiveCatalog && effectiveCatalog.window ? effectiveCatalog.window : null,
+    catalogFound: !!(effectiveCatalog || (billingVsSelected ? billingCat : sentCat)),
+  } : null;
+  return {
+    detected, severity: detected ? 'warn' : 'ok', label: detected ? '检测到模型路由/切换' : '模型链路一致',
+    sentVsSelected, billingVsSelected, billingVsSent,
+    selected: { key: modelSel && modelSel.key || null, name: selCat && selCat.name || (modelSel && modelSel.label) || null, catalogKey: selCat && selCat.key || null, window: selCat && selCat.window || null, catalogFound: !!selCat },
+    sent: sent ? { ...sent, catalogKey: sentCat && sentCat.key || null, window: sentCat && sentCat.window || null, catalogFound: !!sentCat } : null,
+    billing: billing.available ? { ...billing, catalogKey: billingCat && billingCat.key || null, window: billingCat && billingCat.window || null, catalogFound: !!billingCat } : { ...billing },
+    actualModel,
+    windowSource, windowModelKey, windowModelName,
+    effectiveCatalogKey: effectiveCatalog && effectiveCatalog.key || null,
+    effectiveCatalogWindow: effectiveCatalog && effectiveCatalog.window || null,
+    note, readAt: now,
+  };
+}
+
 function buildRealSampleSnapshot(modelSel, now = Date.now()) {
   scanFrontendLogs();
-  const last = logScan.lastSendAny || null;
   const curKey = modelSel && modelSel.available && modelSel.key ? modelSel.key : null;
   const cur = curKey ? findCatalogModel(curKey) : null;
+  const cid = currentConversationId();
+  const hist = readFrontendSendHistory(cid);
+  let last = hist.last || null;
+  let sampleScope = last ? 'current-conversation' : 'none';
+  let fallbackToLatest = false;
+  if (!last && logScan.lastSendAny) {
+    const any = logScan.lastSendAny;
+    if (!any.conversationId || !curKey || any.modelKey === curKey) {
+      last = any; sampleScope = 'latest-any'; fallbackToLatest = true;
+    }
+  }
   const tags = cur && Array.isArray(cur.tags) ? cur.tags : [];
   const declaredM = /(?:^|\s)(\d{4})\s*更新/.exec(tags.join(' '));
   const declared = declaredM ? declaredM[1] : null;
@@ -971,18 +1120,23 @@ function buildRealSampleSnapshot(modelSel, now = Date.now()) {
   let note;
   if (mismatch) note = `菜单标签标称「${declared} 更新」，但最近发送实际采样的模型键为 ${key}（日期后缀 ${keyMMDD}）`;
   else if (status === 'match') note = `最近发送采样键 ${key} 的日期后缀 ${keyMMDD} 与菜单标称版本一致`;
-  else if (last && curKey && key && key !== curKey) note = `最近一次发送采样的是 ${key}，与当前所选模型 ${curKey} 不一致（切换模型后尚未发送），暂无法与当前菜单标称版本对照`;
+  else if (last && curKey && key && key !== curKey) note = `最近一次发送采样的是 ${key}，与当前所选模型 ${curKey} 不一致（切换模型后尚未发送，或发生模型路由/切换），暂无法与当前菜单标称版本对照`;
   else if (last && !declared) note = `当前菜单条目没有「NNNN 更新」版本标签，无法与采样键后缀对照（采样键 ${key || '—'}）`;
   else note = '最近发送采样键与菜单标称版本一致或无法比较';
-  return {
+  if (fallbackToLatest) note = '当前会话尚无发送记录，回退最近一次发送：' + note;
+  const base = {
     available: !!last,
     source: 'doubao-frontend-log', sourceLabel: '豆包前端日志 before_message_sending（实读）',
     sentAt: last ? last.sentAt : null, modelKey: key, modelName: last ? last.modelName : null,
     effortLevel: last ? last.effortLevel : null, conversationId: last ? last.conversationId : null,
+    sampleScope, fallbackToLatest, recentSends: hist.recentSends || 0,
+    scopeLabel: sampleScope === 'current-conversation' ? '当前会话最近发送' : (sampleScope === 'latest-any' ? '回退最近一次发送' : '无发送记录'),
     catalogKey: curKey, catalogTags: tags, sameModel, comparable, status,
     declaredVersion: declared, keyVersion: keyMMDD, mismatch, note,
     readAt: now,
   };
+  base.route = buildModelRouteSnapshot(modelSel, base, now);
+  return base;
 }
 function currentConversationId() {
   const p = trajState.trackedPath;
@@ -1173,9 +1327,24 @@ function ensureContextForWindow(W, now) {
     if (ctx.boundaryResets > r0) ctx.lastResetAt = now;
   }
 }
-function buildContextSnapshot(modelSel, now = Date.now()) {
-  const cur = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
-  const W = cur && Number(cur.window) > 0 ? Number(cur.window) : null;
+function buildContextSnapshot(modelSel, now = Date.now(), route = null) {
+  const selectedCat = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
+  let eff = selectedCat || null;
+  let windowSource = 'selected';
+  let windowModelName = selectedCat && selectedCat.name ? selectedCat.name : (modelSel && modelSel.label) || null;
+  let windowModelKey = selectedCat && selectedCat.key ? selectedCat.key : (modelSel && modelSel.key) || null;
+  if (route && (route.windowSource === 'billing' || route.windowSource === 'sent')) {
+    eff = route.effectiveCatalogKey ? findCatalogModel(route.effectiveCatalogKey) : null;
+    windowSource = route.windowSource;
+    windowModelName = (eff && eff.name) || route.windowModelName || null;
+    windowModelKey = (eff && eff.key) || route.windowModelKey || null;
+  } else if (route && (route.windowSource === 'route-unknown' || route.windowSource === 'selected-unknown')) {
+    eff = null;
+    windowSource = route.windowSource;
+    windowModelName = route.windowModelName || null;
+    windowModelKey = route.windowModelKey || null;
+  }
+  const W = eff && Number(eff.window) > 0 ? Number(eff.window) : null;
   const ctx = trajState.context;
   ensureContextForWindow(W, now);
   const available = !!trajState.trackedPath;
@@ -1192,6 +1361,16 @@ function buildContextSnapshot(modelSel, now = Date.now()) {
     else if (pct >= 0.7) state = 'warn';
     else state = 'ok';
   }
+  const windowSourceLabel = windowSource === 'billing' ? '最近计费模型目录'
+    : windowSource === 'sent' ? '最近发送模型目录'
+    : windowSource === 'route-unknown' ? '实际模型（未命中目录）'
+    : windowSource === 'selected-unknown' ? '当前模型目录（未命中）'
+    : '当前模型目录';
+  const windowNote = windowSource === 'selected' ? '分母取当前模型目录窗口'
+    : windowSource === 'billing' ? `分母按最近计费模型「${windowModelName || '—'}」的目录窗口重算（检测到模型路由/切换，不沿用当前所选模型窗口）`
+    : windowSource === 'sent' ? `分母按最近发送模型「${windowModelName || '—'}」的目录窗口重算（检测到模型路由/切换，不沿用当前所选模型窗口）`
+    : windowSource === 'route-unknown' ? '实际路由/计费模型未命中模型目录，分母窗口未知（不误用当前所选模型窗口）'
+    : '当前所选模型未命中模型目录，窗口未知';
   return {
     estimated: true, available,
     // Reserved read-only slot for Doubao's real value. Kept explicitly unavailable until a trustworthy
@@ -1199,18 +1378,21 @@ function buildContextSnapshot(modelSel, now = Date.now()) {
     truth: {
       available: false, source: 'doubao-message-ext', field: 'ext.context_window_usage',
       usedTokens: null, windowTokens: null, windowLabel: null, pct: null, readAt: null,
-      reason: '仅存在于聊天页前端内存，不落盘也不写日志，本地无法实读；以豆包「上下文用量」为准',
+      reason: '仅存在于聊天页前端内存，不落盘也不写日志，本地不可读；以豆包「上下文用量」为准',
       note: '仅存在于聊天页前端内存，不落盘；以豆包「上下文用量」为准',
     },
-    windowKnown: !!W, windowTokens: W, windowLabel: cur && cur.windowLabel ? cur.windowLabel : null,
-    modelKey: modelSel && modelSel.available ? modelSel.key : null, matched: !!cur,
+    windowKnown: !!W, windowTokens: W, windowLabel: eff && eff.windowLabel ? eff.windowLabel : null,
+    modelKey: windowModelKey || (modelSel && modelSel.available ? modelSel.key : null),
+    selectedModelKey: modelSel && modelSel.available ? modelSel.key : null,
+    selectedMatched: !!selectedCat, matched: !!eff,
+    windowSource, windowSourceLabel, windowModelKey, windowModelName, routeDetected: !!(route && route.detected),
     usedTokens: used, rawUsedTokens: rawUsed, totalTokens: ctx.totalTokens,
     pct, rawPct, barPct: pct != null ? Math.min(1, Math.max(0, pct)) : 0,
     state, overWindow, thresholds: { warn: 0.7, high: 0.85 },
     activeEvents: ctx.evToks.length - ctx.boundary, sessionEvents: ctx.evToks.length, boundaryIdx: ctx.boundary,
     boundaryResets: ctx.boundaryResets, lastResetAt: ctx.lastResetAt,
     source: 'doubao-trajectory-reconstruction', sourceLabel: '豆包轨迹本地重建估算',
-    note: '双轨口径：豆包「上下文用量」实读位当前未缓存（消息 ext.context_window_usage 只存在于聊天页前端内存，不落盘也不写日志，本地无法实读）；以下为本地重建估算（经验口径，非服务端数值）：逐条累加当前会话可见内容估算 tokens；累计超过当前模型窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（边界重置）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。分母取当前模型目录窗口，未命中模型时为窗口未知、不给百分比。边界重置为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话累计（非窗口用量）。重建值可能高于或低于豆包真实上下文，真实用量以豆包「上下文用量」为准。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。',
+    note: `双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读（消息 ext.context_window_usage 不落盘也不写日志）；以下为本地重建估算（经验口径，非服务端数值）：逐条累加当前会话可见内容估算 tokens；累计超过窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（边界重置）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。${windowNote}；未命中模型时为窗口未知、不给百分比。边界重置为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话累计（非窗口用量）。重建值可能高于或低于豆包真实上下文，真实用量以豆包「上下文用量」为准。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。`,
     readAt: now,
   };
 }
@@ -1546,12 +1728,12 @@ function buildDoubaoSnapshot() {
   const composition = buildCompositionSnapshot(now);
   const usage = buildUsageSnapshot(currentConversationId(), now);
   const effort = buildEffortSnapshot(model);
-  const context = buildContextSnapshot(model, now);
   const realSample = buildRealSampleSnapshot(model, now);
+  const context = buildContextSnapshot(model, now, realSample.route || null);
   return {
     ok: !!trajState.trackedPath,
     estimated: true,
-    note: '模型选择/思考强度/真实采样键/每轮额度消耗取自豆包本地数据与前端日志（实读）；当前上下文用量为双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地未缓存，本卡主数字为本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话构成、token/s、TTFT 与热缓存为本地估算；真实余额本地未缓存',
+    note: '模型选择/思考强度/真实采样键/每轮额度消耗取自豆包本地数据与前端日志（实读）；当前上下文用量为双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读，本卡主数字为本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话构成、token/s、TTFT 与热缓存为本地估算；真实余额本地未缓存',
     model, effort, usage, context, realSample, quota: buildQuotaSnapshot(model, composition, effort),
     phase, phaseSince, statusText,
     lastEvent: ev, lastEventAt: ev?.t || null,
@@ -2148,7 +2330,7 @@ async function buildHandoff() {
         : `${Math.round(ctx.usedTokens / 100) / 10}K/${Math.round(ctx.windowTokens / 1000)}K${ctx.pct != null ? ` · ${(ctx.pct * 100).toFixed(1)}%` : ''}`)
       : `~${ctx.usedTokens} tok · 窗口未知`;
     const ctxResetTxt = ctx.boundaryResets ? ` · 边界重置 ${ctx.boundaryResets} 次（本地重建口径，非豆包真实压缩/截断）` : '';
-    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话累计 ~${ctx.totalTokens} tok（非窗口） · 豆包「上下文用量」真值：本地未缓存`);
+    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话累计 ~${ctx.totalTokens} tok（非窗口） · 豆包「上下文用量」真值：本地不可读${ctx.windowSource && ctx.windowSource !== 'selected' ? ` · 窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
   }
   const usage = d.usage || {};
   if (usage.available) {
@@ -2167,7 +2349,10 @@ async function buildHandoff() {
   }
   const rs = d.realSample || {};
   if (rs.available && rs.modelKey) {
-    lines.push(`- 真实模型采样（前端日志 before_message_sending 实读）：${rs.modelName || '—'} · 键 ${rs.modelKey}${rs.mismatch ? ` · ⚠ 菜单标称「${rs.declaredVersion} 更新」与实际采样键日期 ${rs.keyVersion} 不一致` : ''}`);
+    lines.push(`- 真实模型采样（前端日志 before_message_sending 实读）：${rs.modelName || '—'} · 键 ${rs.modelKey}${rs.mismatch ? ` · ⚠ 菜单标称「${rs.declaredVersion} 更新」与实际采样键日期 ${rs.keyVersion} 不一致` : ''}${rs.fallbackToLatest ? ' · 回退最近一次发送（当前会话尚无发送记录）' : ''}`);
+  }
+  if (rs.route) {
+    lines.push(`- 模型链路（当前选择 / 最近发送 / 最近计费）：${rs.route.detected ? '⚠ 检测到模型路由/切换' : '一致'}${rs.route.note ? ` · ${rs.route.note}` : ''}${ctx.windowSource === 'billing' || ctx.windowSource === 'sent' ? ` · 上下文窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
   }
   const quota = d.quota || {};
   if (quota.priceMultiplier != null || quota.weightedEst != null) {

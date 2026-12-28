@@ -782,13 +782,13 @@ function modelConfigText(m) {
     var t = (ctx && ctx.truth) || {};
     var ok = ctxTruthAvailable(ctx);
     return '<div class="ctx-truth' + (ok ? ' ok' : '') + '">' +
-      '<span class="ctx-truth-label">豆包上下文用量 · 实读</span>' +
-      '<span class="badge ' + (ok ? 'good' : 'muted') + '">' + (ok ? '实读' : '未缓存') + '</span>' +
+      '<span class="ctx-truth-label">豆包上下文用量' + (ok ? ' · 实读' : '') + '</span>' +
+      '<span class="badge ' + (ok ? 'good' : 'muted') + '">' + (ok ? '实读' : '本地不可读') + '</span>' +
       '<span class="ctx-truth-note">' + esc(ok ? (t.note || '来自豆包消息字段 ext.context_window_usage') : (t.reason || t.note || '仅存在于聊天页前端内存，不落盘；以豆包「上下文用量」为准')) + '</span>' +
       '</div>';
   }
 
-  // 双轨上下文卡：真值可用时以真值为主、估算为参考；当前真值未缓存时以估算为主，真值位明确标「未缓存」。
+  // 双轨上下文卡：真值可用时以真值为主、估算为参考；当前真值本地不可读时以估算为主，真值位明确标「本地不可读」。
   function ctxBlockHtml(ctx) {
     ctx = ctx || {};
     var st = ctx.state || 'waiting';
@@ -799,7 +799,10 @@ function modelConfigText(m) {
     badges += '<span class="badge ' + sm.cls + '">' + esc(sm.label) + '</span>';
     var winW = truthOk ? toNum(ctx.truth.windowTokens) : (ctx.windowKnown ? toNum(ctx.windowTokens) : null);
     var winLabel = truthOk ? (ctx.truth.windowLabel || ctx.windowLabel || null) : ctx.windowLabel;
-    if (winW && winLabel) badges += '<span class="badge ' + ((truthOk || ctx.matched) ? 'muted' : 'amber') + '" title="' + esc(ctx.modelKey || '') + '">窗口 ' + esc(winLabel) + ' · 取自' + ((truthOk || ctx.matched) ? '当前模型目录' : '未知模型') + '</span>';
+    var winSrc = ctx.windowSource === 'billing' ? '最近计费模型' : (ctx.windowSource === 'sent' ? '最近发送模型' : '当前模型目录');
+    var winTitle = [ctx.windowModelName || '', ctx.windowModelKey || ctx.modelKey || ''].filter(Boolean).join(' · ');
+    if (winW && winLabel) badges += '<span class="badge ' + ((truthOk || ctx.matched) ? 'muted' : 'amber') + '" title="' + esc(winTitle) + '">窗口 ' + esc(winLabel) + ' · 取自' + ((truthOk || ctx.matched) ? winSrc : '未知模型') + '</span>';
+    else if (!truthOk && ctx.windowSource === 'route-unknown') badges += '<span class="badge amber" title="' + esc(winTitle) + '">窗口未知 · 实际模型未命中目录</span>';
     if (!ctx.available && !truthOk) {
       return '<div class="' + wrapCls + '"><div class="ctx-k"><span>当前上下文用量</span>' + badges + '</div>' + ctxTruthHtml(ctx) +
         '<div class="ctx-main"><div class="ctx-num">—<span class="ctx-den"> / —</span></div></div>' +
@@ -850,7 +853,7 @@ function modelConfigText(m) {
     }
     var barHtml = winW ? '<div class="ctx-bar-wrap' + (over ? ' over' : '') + '"><div class="ctx-bar"><i style="width:' + Math.max(0, Math.min(100, barW)).toFixed(1) + '%"></i></div>' +
       (truthOk ? '' : '<span class="ctx-tick t-warn" title="70% 提醒阈值"></span><span class="ctx-tick t-high" title="85% 偏高阈值"></span>') + '</div>' : '';
-    var footCaliber = truthOk ? '事件统计来自本地轨迹重建' : '口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、未缓存）';
+    var footCaliber = truthOk ? '事件统计来自本地轨迹重建' : '口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、本地不可读）';
     return '<div class="' + wrapCls + '">' +
       '<div class="ctx-k"><span>当前上下文用量</span>' + badges + '</div>' +
       ctxTruthHtml(ctx) +
@@ -884,16 +887,19 @@ function modelConfigText(m) {
     var ctx = d.context || {};
     var u = d.usage || {};
     var rs = d.realSample || {};
+    var route = rs.route || {};
     var tt = doubaoTtftMs(d);
     var totals = d.totals || {};
     var live = d.phase === 'generating' || d.phase === 'tool';
     var modelName, badges;
     if (m.available && m.key) {
       modelName = esc(m.label || m.key) + (rs.available && rs.sameModel && rs.keyVersion ? ' ' + esc(rs.keyVersion) : '');
-      badges = '<span class="badge good">实读</span><span class="badge ' + (live ? 'live' : '') + '">' + esc(d.statusText || '等待轨迹') + '</span>';
+      badges = '<span class="badge good">实读</span><span class="badge ' + (live ? 'live' : '') + '">' + esc(d.statusText || '等待轨迹') + '</span>' +
+        (route.detected ? '<span class="badge warn" title="' + esc(route.note || '') + '">检测到模型路由/切换</span>' : '');
     } else {
       modelName = '未读到豆包模型';
-      badges = '<span class="badge warn">本地模型选择缺失</span><span class="badge ' + (live ? 'live' : '') + '">' + esc(d.statusText || '等待轨迹') + '</span>';
+      badges = '<span class="badge warn">本地模型选择缺失</span><span class="badge ' + (live ? 'live' : '') + '">' + esc(d.statusText || '等待轨迹') + '</span>' +
+        (route.detected ? '<span class="badge warn" title="' + esc(route.note || '') + '">检测到模型路由/切换</span>' : '');
     }
     var cwMain = cw ? esc(cw.label || '未知') : '—';
     var cwSub = cw
@@ -914,6 +920,20 @@ function modelConfigText(m) {
         ' · ' + clock(rs.sentAt) + ' · ' + esc(rs.modelName || '—') + ' · <span class="mono">' + esc(rs.modelKey || '—') + '</span>';
     } else {
       rsTxt = esc(rs.note || '尚未读到最近发送的真实模型键');
+    }
+    var routeTxt;
+    if (route.detected) {
+      routeTxt = '<span style="color:#fde68a">检测到模型路由/切换</span> · 当前选择 ' + esc(route.selected?.name || '—') +
+        ' · 最近发送 ' + esc(route.sent?.name || '—') +
+        ' · 最近计费 ' + esc(route.billing?.modelName || '—') +
+        (route.note ? '<br>' + esc(route.note) : '');
+    } else if (route.selected) {
+      routeTxt = '一致/暂无可确认差异 · 当前选择 ' + esc(route.selected?.name || '—') +
+        ' · 最近发送 ' + esc(route.sent?.name || '—') +
+        ' · 最近计费 ' + esc(route.billing?.modelName || '—') +
+        (route.note ? '<br>' + esc(route.note) : '');
+    } else {
+      routeTxt = esc(route.note || '暂无可核对的发送/计费模型记录');
     }
     var effTxt;
     if (ef.available) {
@@ -944,13 +964,14 @@ function modelConfigText(m) {
       '<details class="hero-more" data-keep="hero-more"><summary>会话细节 · 思考强度 / 模型配置 / 轨迹 / 采样对照 <span class="tiny">实读与估算分列</span></summary>' +
         '<div class="rows">' +
           row('当前模型键', (m.available && m.key ? '<span class="mono">' + esc(m.key) + '</span> · ' + esc(m.sourceLabel || '豆包本地模型选择') : esc(m.note || '未读到豆包模型'))) +
-          row('真实模型采样', rsTxt) +
+          row('真实模型采样', rsTxt + (rs.fallbackToLatest ? '<br><span class="tiny">当前会话尚无发送记录，以上为回退的最近一次发送</span>' : '')) +
+          row('模型链路（选择 / 发送 / 计费）', routeTxt) +
           row('思考强度（实读）', effTxt) +
           row('模型配置', cfgTxt ? esc(cfgTxt) : '—') +
           row('轨迹', d.ok ? ((d.idleSec != null ? esc(d.idleSec) + 's 前活动 · ' : '') + (totals.assistantSteps || 0) + ' 步 / ' + (d.lineCount != null ? esc(d.lineCount) : '—') + ' 行轨迹 · 输出估算 ≈ ' + fmtNum(totals.tokensEst || 0) + ' tok · 平均 ' + (d.tpsAvg != null ? Number(d.tpsAvg).toFixed(1) : '—') + ' tok/s') : '尚未连接豆包会话轨迹') +
           row('上下文重建', ctxEvents) +
         '</div>' +
-        '<div class="note">' + esc(ctx.note || '') + '<br>模型、思考强度、真实模型采样与前端口径消费为豆包本地实读；当前上下文用量为本地重建估算（豆包真值未缓存）、速率、TTFT、热缓存为本地估算，均非服务端统计。</div>' +
+        '<div class="note">' + esc(ctx.note || '') + '<br>模型、思考强度、真实模型采样与前端口径消费为豆包本地实读；当前上下文用量为本地重建估算（豆包真值本地不可读）、速率、TTFT、热缓存为本地估算，均非服务端统计。</div>' +
       '</details>' +
     '</section>';
   }
@@ -985,7 +1006,8 @@ function realSampleBox(rs, cur) {
     var stBadge = rs.mismatch
       ? '<span class="badge warn">菜单标称 ≠ 真实采样</span>'
       : (rs.comparable ? '<span class="badge good">菜单标称 = 真实采样</span>' : '<span class="badge muted">暂无法对照标称版本</span>');
-    var head = '<div class="sb-title">真实模型采样 <span class="badge live">实读</span>' + stBadge + '</div>';
+    var routeBadge = rs.route && rs.route.detected ? '<span class="badge warn">检测到模型路由/切换</span>' : '';
+    var head = '<div class="sb-title">真实模型采样 <span class="badge live">实读</span>' + stBadge + routeBadge + '</div>';
     var meta = '模型 ' + esc(rs.modelName || '—') + ' · 采样键 <code>' + esc(rs.modelKey || '—') + '</code> · 思考 level ' + esc(rs.effortLevel != null ? rs.effortLevel : '—') + ' · 发送于 ' + clock(rs.sentAt) + '（' + rel(rs.sentAt) + '）· 来源：' + esc(rs.sourceLabel || '豆包前端日志') + '。';
     if (rs.mismatch) {
       return '<div class="sample-box mismatch">' + head +

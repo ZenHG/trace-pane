@@ -40,6 +40,8 @@
 - 新增 `:focus-visible` 样式、Toast 的 `role="status" aria-live="polite"`；`<head>` 增加空 `data:` 图标声明，消除 `/favicon.ico` 404 噪声。
 - 修复头部版本徽标截断，统一显示 `V0.1` 与 `/api/health` 的 `version: "0.1"`；修复 `report.mjs` 在 Windows 上立即退出偶发异常退出码（改为 `process.exitCode`）。
 - 页面 header/footer 与文档统一为 `V0.1`；README 增加快速打开、自包含技能包、非官方声明与发布决定说明。
+- 上下文真值位文案从易误解的「未缓存」改为「本地不可读」（豆包 `ext.context_window_usage` 只存在前端内存，并非缓存过期可恢复）；首卡仍以带 `≈` 的本地重建估算为主数字。
+- 真实模型采样改为优先取当前会话最近发送（无记录时按条件回退最近一次并标记 `fallbackToLatest`）；新增「当前选择 / 最近发送 / 最近计费（`commerce_model_data_v1`）」三方模型链路对照（键名归一化匹配），不一致时首卡标「检测到模型路由/切换」，并在会话细节列出差异；若实际模型命中目录且窗口不同，按实际模型窗口重算上下文估算并标注 `windowSource`（未命中则窗口未知，不误用当前选择窗口）。
 
 ### 自检
 

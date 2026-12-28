@@ -228,7 +228,13 @@ check('真实模型采样：最近发送实读键后缀 1017，而菜单标称 1
   Number.isInteger(rs.effortLevel) && rs.effortLevel >= 1 && rs.effortLevel <= 7 && rs.declaredVersion === '1214' && rs.keyVersion === '1017' && rs.mismatch === true &&
   rs.comparable === true && rs.sameModel === true && rs.status === 'mismatch' &&
   (rs.catalogTags || []).some((t) => /1214\s*更新/.test(t)) && /1017/.test(rs.note || '') && /1214/.test(rs.note || ''),
-  `${rs.modelName} · ${rs.modelKey} · 标称 ${rs.declaredVersion} vs 采样 ${rs.keyVersion} · effort=${rs.effortLevel} · sent=${rs.sentAt ? new Date(rs.sentAt).toISOString() : '—'}`);
+  `${rs.modelName} · ${rs.modelKey} · 标称 ${rs.declaredVersion} vs 采样 ${rs.keyVersion} · effort=${rs.effortLevel} · sent=${rs.sentAt ? new Date(rs.sentAt).toISOString() : '—'} · scope=${rs.sampleScope}`);
+const route = rs.route || {};
+check('模型链路对照：当前选择 / 最近发送 / 最近计费三方可读并给出一致性结论（实读同模型时不误报路由）',
+  route.detected === false && !!route.selected?.key && !!route.sent?.key && route.sent?.catalogFound === true &&
+  typeof route.billing?.available === 'boolean' && (!route.billing?.available || route.billing?.catalogFound === true) &&
+  /一致|暂无/.test(route.note || '') && snap.doubao?.context?.windowSource === 'selected',
+  `detected=${route.detected} sel=${route.selected?.name || '—'} sent=${route.sent?.name || '—'} billing=${route.billing?.modelName || '—'} src=${snap.doubao?.context?.windowSource}`);
 
 // ---------------------------------------------------------------- 3. Effort + real usage + local estimate
 section('思考强度（实读）· 真实额度消耗（前端日志实读）· 本地估算辅助');
@@ -286,11 +292,11 @@ check('本地估算辅助：倍率 × 整会话可见 tokens 自洽，且不与�
 section('当前上下文用量（豆包轨迹本地重建估算）');
 const ctx = snap.doubao?.context || {};
 const ctxExpectState = ctx.windowKnown ? (ctx.overWindow ? 'over' : ctx.pct >= 0.85 ? 'high' : ctx.pct >= 0.7 ? 'warn' : 'ok') : 'unknown-window';
-check('当前上下文用量：双轨估算（真值位未缓存）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
+check('当前上下文用量：双轨估算（真值位本地不可读）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
   ctx.estimated === true && ctx.available === true && ctx.windowKnown === true && ctx.matched === true &&
   ctx.windowTokens === dm.catalog?.window && ctx.modelKey === dm.key &&
   ctx.truth?.available === false && ctx.truth?.field === 'ext.context_window_usage' && ctx.truth?.usedTokens === null &&
-  /未缓存|前端内存/.test(ctx.truth?.reason || '') &&
+  /本地不可读|前端内存/.test(ctx.truth?.reason || '') &&
   !('capped' in ctx) && !('resets' in ctx) && !('truncations' in ctx) && !('compacted' in ctx) &&
   Number.isFinite(ctx.usedTokens) && ctx.usedTokens > 0 && ctx.usedTokens <= ctx.windowTokens &&
   near(ctx.pct, ctx.usedTokens / ctx.windowTokens, 1e-9) && ctx.pct <= 1 &&
@@ -304,7 +310,7 @@ check('当前上下文用量：双轨估算（真值位未缓存）+ 占比 ≤1
   Number.isInteger(ctx.boundaryResets) && ctx.boundaryResets >= 0 &&
   ctx.source === 'doubao-trajectory-reconstruction' && /本地重建/.test(ctx.note || '') && /非服务端/.test(ctx.note || '') &&
   /totalTokens/.test(ctx.note || '') && /context_window_usage/.test(ctx.note || '') && /估算超窗/.test(ctx.note || '') && !/100% 截平/.test(ctx.note || ''),
-  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 边界重置 ${ctx.boundaryResets} · 真值 ${ctx.truth?.available ? '可用' : '未缓存'}`);
+  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 边界重置 ${ctx.boundaryResets} · 真值 ${ctx.truth?.available ? '可用' : '本地不可读'}`);
 
 // ---------------------------------------------------------------- 5. Doubao-native context composition
 section('上下文构成（整会话可见内容累计 · 豆包轨迹本地估算）');
@@ -483,12 +489,12 @@ if (fs.existsSync(CHROME)) {
     JSON.stringify(tileLabels) === JSON.stringify(['首字延迟 TTFT', '热缓存窗口', '本轮真实消耗']) && heroHtml.includes('kpis k3'),
     tileLabels.join(' | '));
   const ctxMainTxt = ((heroHtml.match(/<div class="ctx-num"[^>]*>[\s\S]*?<\/div>/) || [''])[0] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  check('首卡双轨上下文：真值位「豆包上下文用量 · 实读 / 未缓存」+ 本地重建估算主数字带 ≈、进度条、70%/85% 阈值与经验口径',
-    heroHtml.includes('豆包上下文用量 · 实读') && heroHtml.includes('未缓存') && heroHtml.includes('class="ctx-truth"') &&
+  check('首卡双轨上下文：真值位「豆包上下文用量 / 本地不可读」+ 本地重建估算主数字带 ≈、进度条、70%/85% 阈值与经验口径',
+    heroHtml.includes('豆包上下文用量') && heroHtml.includes('本地不可读') && heroHtml.includes('class="ctx-truth"') &&
     heroHtml.includes('本地重建估算') && heroHtml.includes('class="ctx-approx">≈') &&
     heroHtml.includes('class="ctx-bar"') && heroHtml.includes('class="ctx-tick t-warn"') && heroHtml.includes('class="ctx-tick t-high"') &&
     heroHtml.includes('阈值 70% 提醒 / 85% 偏高') &&
-    heroHtml.includes('口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、未缓存）') &&
+    heroHtml.includes('口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、本地不可读）') &&
     !/100(\.0)?%/.test(ctxMainTxt) && !/按 100% 截平|估算触顶/.test(heroHtml),
     shortText(ctxMainTxt, 60));
   check('上下文统计行保留高亮（窗口活跃 / 整会话 .stat-n），不再展示伪「截断 / 压缩重置」计数，折叠细节标注重建边界口径',
@@ -606,9 +612,9 @@ if (fs.existsSync(CHROME)) {
     await send('Page.navigate', { url: `${BASE}/` });
     const overRendered = await waitFor(`!!document.querySelector('#cat-doubao .ctx-block.state-over')`);
     const overUi = JSON.parse(await ev(`JSON.stringify({num:(document.querySelector('#cat-doubao .ctx-num')||{}).textContent, ctxText:(document.querySelector('#cat-doubao .ctx-block')||{}).textContent, truth:(document.querySelector('#cat-doubao .ctx-truth')||{}).textContent, statN:document.querySelectorAll('#cat-doubao .ctx-foot .stat-n').length, hint:(document.querySelector('#cat-doubao .ctx-foot')||{}).textContent})`) || '{}');
-    check('上下文超窗渲染实测（合成快照）：显示「≈ ≥300.0K / 300.0K · 估算超窗」，无 100% / 截断计数 / 截平文案，真值位标未缓存，统计数字 2 个',
+    check('上下文超窗渲染实测（合成快照）：显示「≈ ≥300.0K / 300.0K · 估算超窗」，无 100% / 截断计数 / 截平文案，真值位标本地不可读，统计数字 2 个',
       overRendered && /≈\s*≥300\.0K\s*\/\s*300\.0K\s*·\s*估算超窗/.test(overUi.num || '') && !/100(\.0)?%/.test(overUi.ctxText || '') &&
-      !/次截断|估算触顶|截平/.test(overUi.ctxText || '') && /未缓存/.test(overUi.truth || '') && overUi.statN === 2 && /499\.0K/.test(overUi.hint || ''),
+      !/次截断|估算触顶|截平/.test(overUi.ctxText || '') && /本地不可读/.test(overUi.truth || '') && overUi.statN === 2 && /499\.0K/.test(overUi.hint || ''),
       `num=${(overUi.num || '').replace(/\s+/g, ' ')} · statN=${overUi.statN}`);
     await ev(`localStorage.setItem('__selftest_ctx_mode','truth')`);
     await send('Page.navigate', { url: `${BASE}/` });
@@ -917,11 +923,15 @@ try {
       imCat.matched === true && imCat.current?.windowLabel === '500' && im.catalog?.defaultEffort === '高' && im.catalog?.priceMultiplier === 0.01,
       `${im.label} · ${im.key} · ${im.catalog?.windowLabel} · 倍率 ${im.catalog?.priceMultiplier}x`);
     const imRs = modelSnap.json?.doubao?.realSample || {};
-    check('隔离实例：真实模型采样与菜单标称不一致被标出（1214 更新 0.01x vs 键后缀 1017）',
+    check('隔离实例：真实模型采样与菜单标称不一致被标出（1214 更新 0.01x vs 键后缀 1017）；按当前会话取最近发送且模型链路一致不误报',
       imRs.available === true && imRs.modelKey === 'person-deepseek-v4-1-flash-261017' && imRs.effortLevel === 7 &&
       imRs.declaredVersion === '1214' && imRs.keyVersion === '1017' && imRs.mismatch === true &&
-      (imRs.catalogTags || []).includes('1214 更新 0.01x') && imCat.realSample?.mismatch === true,
-      `${imRs.declaredVersion} vs ${imRs.keyVersion} · tags=${JSON.stringify(imRs.catalogTags)}`);
+      (imRs.catalogTags || []).includes('1214 更新 0.01x') && imCat.realSample?.mismatch === true &&
+      imRs.sampleScope === 'current-conversation' && imRs.fallbackToLatest === false && imRs.conversationId === CID &&
+      imRs.route?.detected === false && imRs.route?.sentVsSelected === false && imRs.route?.billingVsSelected === false &&
+      imRs.route?.billing?.available === true && imRs.route?.billing?.modelName === 'DeepSeek V4.1 Flash' && imRs.route?.billing?.fromCharged === true &&
+      modelSnap.json?.doubao?.context?.windowSource === 'selected',
+      `${imRs.declaredVersion} vs ${imRs.keyVersion} · route=${imRs.route?.detected} · scope=${imRs.sampleScope} · billing=${imRs.route?.billing?.modelName || '—'}`);
     check('隔离夹具思考强度：取最新一条完整发送（7→最高），忽略残缺事件（缺 reasoning_effort）与其他会话',
       imEffort.available === true && imEffort.level === 7 && imEffort.label === '最高' && imEffort.isMax === true && imEffort.isDefault === false &&
       imEffort.recentSends === 2 && imEffort.lastSent?.sentAt === 1798473000000 && imEffort.lastSent?.conversationId === CID && imEffort.stale === false && imEffort.fallbackToLatest === false,
@@ -1093,7 +1103,7 @@ try {
     const md = hf.json?.markdown || '';
     const handoffOk = hf.status === 200 && hf.json?.ok === true && /进度摘要/.test(md) && /豆包模型：Kimi K3\.2 Flash/.test(md) &&
       /思考强度：最高（level 7 \/ 默认 高/.test(md) && /待下次发送确认/.test(md) &&
-      /当前上下文用量（本地轨迹重建估算，非服务端数值）：/.test(md) && /整会话累计 ~\d+ tok（非窗口）/.test(md) && /豆包「上下文用量」真值：本地未缓存/.test(md) &&
+      /当前上下文用量（本地轨迹重建估算，非服务端数值）：/.test(md) && /整会话累计 ~\d+ tok（非窗口）/.test(md) && /豆包「上下文用量」真值：本地不可读/.test(md) &&
       !/按 100% 截平|次截断/.test(md) &&
       /本轮真实消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：3 点（付费额度 · DeepSeek V4\.1 Flash）/.test(md) &&
       !/其后最新一条消息/.test(md) &&
@@ -1216,16 +1226,38 @@ try {
       d6?.context?.boundaryResets === 1 && d6?.context?.boundaryIdx === 4 && d6?.context?.activeEvents === 3 && d6?.context?.sessionEvents === 7 &&
       d6?.context?.totalTokens === 1950 && d6.context.totalTokens !== d6.context.usedTokens,
       `${d6?.context?.usedTokens}/${d6?.context?.windowTokens} · pct=${pct1(d6?.context?.pct || 0)} · raw=${d6?.context?.rawUsedTokens} (${pct1(d6?.context?.rawPct || 0)}) · ${d6?.context?.state} · active=${d6?.context?.activeEvents} · totalTokens=${d6?.context?.totalTokens}`);
-    // window change: switch to Kimi (window 1000) → full replay
+    // window change: first select Kimi WITHOUT sending — must detect route/switch and keep billing model's window (DeepSeek 500) instead of silently using Kimi 1000.
+    fs.appendFileSync(logFile, sendLine({ ts: 1798480000000, effort: '5', model: 'DeepSeek V4.1 Flash', key: 'person-deepseek-v4-1-flash-261017', cid: CID2, event: 'before_message_sending' }) + '\n');
+    fs.appendFileSync(logFile, usageLogLine({ recv: 1798480001000, msgId: 'B1', convId: CID2, usage: simpleUsage(1, '本轮消耗付费额度', '本轮消耗付费额度 1 点'), modelData }) + '\n');
+    let b1 = await waitCtx((d) => d.realSample?.sentAt === 1798480000000 && d.realSample?.route?.billing?.messageId === 'B1');
+    check('模型链路夹具：当前会话发送 + 最近计费模型可读，与当前选择 DeepSeek 一致（不误报路由）',
+      b1?.realSample?.sampleScope === 'current-conversation' && b1?.realSample?.conversationId === CID2 &&
+      b1?.realSample?.route?.detected === false && b1?.realSample?.route?.billing?.fromCharged === true &&
+      b1?.realSample?.route?.billing?.catalogKey === 'person-deepseek-v4-1-flash-261017' && b1?.context?.windowSource === 'selected',
+      `route=${b1?.realSample?.route?.detected} sent=${b1?.realSample?.modelKey} billing=${b1?.realSample?.route?.billing?.modelName || '—'} src=${b1?.context?.windowSource}`);
     selectModel('000005.log', 'person-kimi-k3-2-flash');
-    let d7 = await waitCtx((d) => d.context?.windowTokens === 1000 && d.model?.key === 'person-kimi-k3-2-flash');
-    check('上下文⑦：切换模型窗口（500 → Kimi 1000）→ 按新窗口全量重放：重放到 idx6 超窗 → 边界重置到 idx4 后单轮 1250 仍超 1000 → used=1000 / raw=1250 / rawPct=125% / state=over',
+    let d7pre = await waitCtx((d) => d.model?.key === 'person-kimi-k3-2-flash' && d.realSample?.route?.detected === true);
+    check('模型链路①：切换模型但尚未发送/计费 → 检测到模型路由/切换；窗口按最近计费模型 DeepSeek（500）重算，不误用 Kimi（1000）',
+      d7pre?.model?.key === 'person-kimi-k3-2-flash' && d7pre?.realSample?.route?.detected === true &&
+      d7pre?.realSample?.route?.sentVsSelected === true && d7pre?.realSample?.route?.billingVsSelected === true &&
+      d7pre?.realSample?.route?.windowSource === 'billing' && d7pre?.realSample?.route?.effectiveCatalogWindow === 500 &&
+      d7pre?.context?.windowTokens === 500 && d7pre?.context?.windowSource === 'billing' &&
+      d7pre?.context?.windowModelKey === 'person-deepseek-v4-1-flash-261017' && d7pre?.context?.modelKey === 'person-deepseek-v4-1-flash-261017' &&
+      d7pre?.realSample?.route?.label === '检测到模型路由/切换' && /不一致/.test(d7pre?.realSample?.route?.note || ''),
+      `route=${d7pre?.realSample?.route?.detected} src=${d7pre?.context?.windowSource} W=${d7pre?.context?.windowTokens} eff=${d7pre?.realSample?.route?.effectiveCatalogWindow}`);
+    // Now send + bill with Kimi in this conversation → route becomes consistent and window switches to Kimi 1000 (full replay).
+    const kimiModelData = { tracking_params: { model_keys: ['kimi-k3.2-flash'] }, model_names: ['Kimi K3.2 Flash'] };
+    fs.appendFileSync(logFile, sendLine({ ts: 1798480100000, effort: '5', model: 'Kimi K3.2 Flash', key: 'person-kimi-k3-2-flash', cid: CID2, event: 'before_message_sending' }) + '\n');
+    fs.appendFileSync(logFile, usageLogLine({ recv: 1798480101000, msgId: 'B2', convId: CID2, usage: simpleUsage(1, '本轮消耗付费额度', '本轮消耗付费额度 1 点'), modelData: kimiModelData }) + '\n');
+    let d7 = await waitCtx((d) => d.context?.windowTokens === 1000 && d.model?.key === 'person-kimi-k3-2-flash' && d.realSample?.route?.detected === false);
+    check('上下文⑦：切换模型窗口（500 → Kimi 1000）且本会话发送/计费确认 Kimi → 链路恢复一致并按新窗口全量重放：重放到 idx6 超窗 → 边界重置到 idx4 后单轮 1250 仍超 1000 → used=1000 / raw=1250 / rawPct=125% / state=over',
       d7?.context?.windowTokens === 1000 && d7?.context?.windowLabel === '1k' && d7?.context?.usedTokens === 1000 && d7?.context?.rawUsedTokens === 1250 &&
       d7?.context?.overWindow === true && near(d7?.context?.pct, 1, 1e-9) && near(d7?.context?.rawPct, 1.25, 1e-9) &&
       d7?.context?.state === 'over' && d7?.context?.barPct === 1 && d7?.context?.boundaryResets === 1 &&
       d7?.context?.boundaryIdx === 4 && d7?.context?.activeEvents === 3 && d7?.context?.sessionEvents === 7 && d7?.context?.totalTokens === 1950 &&
-      d7?.context?.lastResetAt === null && d7?.context?.matched === true,
-      `${d7?.context?.usedTokens}/${d7?.context?.windowTokens}(${d7?.context?.windowLabel}) · raw=${d7?.context?.rawUsedTokens} (${pct1(d7?.context?.rawPct || 0)}) · ${d7?.context?.state} · resets=${d7?.context?.boundaryResets}`);
+      d7?.context?.lastResetAt === null && d7?.context?.matched === true && d7?.context?.windowSource === 'selected' &&
+      d7?.realSample?.route?.detected === false && d7?.realSample?.modelKey === 'person-kimi-k3-2-flash',
+      `${d7?.context?.usedTokens}/${d7?.context?.windowTokens}(${d7?.context?.windowLabel}) · raw=${d7?.context?.rawUsedTokens} (${pct1(d7?.context?.rawPct || 0)}) · ${d7?.context?.state} · resets=${d7?.context?.boundaryResets} · route=${d7?.realSample?.route?.detected}`);
     // new user turn after window change resets boundary to the new turn
     appendEv({ role: 'user', content: 'g'.repeat(95) }); // +25 → 1275 > 1000 且新用户轮 idx7 → 重置到 idx7 (25)
     let d7b = await waitCtx((d) => d.context?.sessionEvents === 8);
@@ -1255,7 +1287,7 @@ try {
     check('上下文⑨：切换新会话 → 旧会话上下文清空（25 tok · 1 条事件 · 边界重置归零），额度累计按新会话隔离',
       d9?.context?.usedTokens === 25 && d9?.context?.sessionEvents === 1 && d9?.context?.activeEvents === 1 && d9?.context?.totalTokens === 25 &&
       d9?.context?.boundaryResets === 0 && d9?.context?.boundaryIdx === 0 && d9?.context?.state === 'unknown-window' &&
-      u9.current?.convId === CID3 && u9.current?.messageCount === 0 && u9.current?.total === 0 && u9.latest?.outsideCurrent === true && u9.coverage?.messageCount === 7,
+      u9.current?.convId === CID3 && u9.current?.messageCount === 0 && u9.current?.total === 0 && u9.latest?.outsideCurrent === true && u9.coverage?.messageCount === 9,
       `used=${d9?.context?.usedTokens} events=${d9?.context?.sessionEvents} state=${d9?.context?.state} resets=${d9?.context?.boundaryResets} b=${d9?.context?.boundaryIdx} total=${d9?.context?.totalTokens} · u=${JSON.stringify({ conv: u9.current?.convId, mc: u9.current?.messageCount, t: u9.current?.total, lc: u9.latest?.convId, out: u9.latest?.outsideCurrent, cov: u9.coverage?.messageCount })}`);
     selectModel('000007.log', 'person-deepseek-v4-1-flash-261017');
     let d10 = await waitCtx((d) => d.model?.key === 'person-deepseek-v4-1-flash-261017' && d.context?.state === 'ok' && d.context?.sessionEvents === 1);
