@@ -172,7 +172,7 @@ check('默认快照不读取硬件 / 工程 / 模型目录', bare.status === 200
     htmlGz.headers['content-encoding'] === 'gzip' && htmlGz.buf.length < 60000,
     `snapshot 明文 ${plain.buf.length}B → gzip ${gz.buf.length}B（${(gz.buf.length / plain.buf.length * 100).toFixed(0)}%）· 首页 gzip ${htmlGz.buf.length}B`);
 }
-check('默认快照携带热缓存、思考强度、真实额度消耗、当前上下文用量、真实模型采样与辅助估算',
+check('默认快照携带热缓存、思考强度、真实额度消耗、当前上下文用量、发送记录采样（前端日志）与辅助估算',
   !!snap.cacheWatch && !!snap.doubao?.effort && !!snap.doubao?.usage && !!snap.doubao?.context && !!snap.doubao?.realSample && !!snap.doubao?.quota);
 check('首卡口径尾注与新语义一致：不再出现「100% 截平 / 估算触顶 / capped / 截断 / 压缩」旧口径',
   typeof snap.doubao?.note === 'string' && /估算超窗/.test(snap.doubao.note) && /真值仅在聊天页前端内存/.test(snap.doubao.note) &&
@@ -216,25 +216,33 @@ section('发布卫生、隐私与本地服务安全边界');
 }
 
 // ---------------------------------------------------------------- 2. Doubao current model + real sample
-section('豆包当前模型（本地实读）与真实模型采样');
+section('豆包当前模型（本地实读）与发送记录采样（前端日志）');
 const realModel = scanRealDoubaoModel();
 const dm = snap.doubao?.model || {};
 check('豆包当前模型来自豆包本地模型选择，与 Local Storage 一致',
   dm.available === true && dm.source === 'doubao-localstorage' && !!dm.key && dm.key === realModel,
   `${dm.label} · ${dm.key} · file=${dm.file}`);
 const rs = snap.doubao?.realSample || {};
-check('真实模型采样：最近发送实读键后缀 1017，而菜单标称 1214 → 不一致被明确标出',
+check('发送记录采样（前端日志）：最近发送实读键后缀 1017，而菜单标称 1214 → 不一致被明确标出',
   rs.available === true && rs.source === 'doubao-frontend-log' && /-261017$/.test(rs.modelKey || '') && rs.modelName === 'DeepSeek V4.1 Flash' &&
   Number.isInteger(rs.effortLevel) && rs.effortLevel >= 1 && rs.effortLevel <= 7 && rs.declaredVersion === '1214' && rs.keyVersion === '1017' && rs.mismatch === true &&
   rs.comparable === true && rs.sameModel === true && rs.status === 'mismatch' &&
   (rs.catalogTags || []).some((t) => /1214\s*更新/.test(t)) && /1017/.test(rs.note || '') && /1214/.test(rs.note || ''),
   `${rs.modelName} · ${rs.modelKey} · 标称 ${rs.declaredVersion} vs 采样 ${rs.keyVersion} · effort=${rs.effortLevel} · sent=${rs.sentAt ? new Date(rs.sentAt).toISOString() : '—'} · scope=${rs.sampleScope}`);
 const route = rs.route || {};
-check('模型链路对照：当前选择 / 最近发送 / 最近计费三方可读并给出一致性结论（实读同模型时不误报路由）',
+const routeMissing = [];
+if (!route.selected?.key) routeMissing.push('当前选择');
+if (!route.sent?.key) routeMissing.push('最近发送');
+if (!route.billing?.available) routeMissing.push('最近计费');
+const routeLabelExpected = route.detected ? '检测到模型路由/切换'
+  : (routeMissing.length === 0 ? '当前选择、最近发送、最近计费一致'
+    : ((route.selected?.key || route.sent?.key || route.billing?.available) ? `已核对项一致（缺少：${routeMissing.join('、')}）` : `暂无可核对项（缺少：${routeMissing.join('、')}）`));
+check('模型链路对照：当前选择 / 最近发送 / 最近计费按数据完整度输出明确文案（实读同模型时不误报路由）',
   route.detected === false && !!route.selected?.key && !!route.sent?.key && route.sent?.catalogFound === true &&
   typeof route.billing?.available === 'boolean' && (!route.billing?.available || route.billing?.catalogFound === true) &&
-  /一致|暂无/.test(route.note || '') && snap.doubao?.context?.windowSource === 'selected',
-  `detected=${route.detected} sel=${route.selected?.name || '—'} sent=${route.sent?.name || '—'} billing=${route.billing?.modelName || '—'} src=${snap.doubao?.context?.windowSource}`);
+  route.label === routeLabelExpected && Array.isArray(route.missing) && JSON.stringify(route.missing) === JSON.stringify(routeMissing) &&
+  snap.doubao?.context?.windowSource === 'selected',
+  `detected=${route.detected} label=${route.label} missing=${(route.missing || []).join('/') || '无'} sel=${route.selected?.name || '—'} sent=${route.sent?.name || '—'} billing=${route.billing?.modelName || '—'} src=${snap.doubao?.context?.windowSource}`);
 
 // ---------------------------------------------------------------- 3. Effort + real usage + local estimate
 section('思考强度（实读）· 真实额度消耗（前端日志实读）· 本地估算辅助');
@@ -255,7 +263,7 @@ const latestPkgSum = uc.latest ? (uc.latest.packages || []).reduce((a, p) => a +
 const hasCurrentUsage = uc.messageCount >= 1;
 const usageBaseOk = usage.available === true && usage.real === true && usage.estimated === false && usage.source === 'doubao-frontend-log-commerce' &&
   typeof uc.convId === 'string' && uc.convId.length > 0 &&
-  usage.balance?.available === false && /未缓存/.test(usage.balance?.label || '') &&
+  usage.balance?.available === false && /本地不可读/.test(usage.balance?.label || '') && /日志不含余额/.test(usage.balance?.label || '') &&
   usage.coverage?.fileCount >= 1 && usage.coverage?.files?.length === usage.coverage.fileCount &&
   usage.coverage?.messageCount >= uc.messageCount && usage.coverage?.eventUpdates >= usage.coverage.messageCount && usage.coverage?.scannedBytes > 0 &&
   usage.coverage?.filesOnDisk >= usage.coverage?.fileCount && usage.coverage?.maxFiles >= usage.coverage?.fileCount && /去重/.test(usage.note || '') && /不是账单/.test(usage.note || '') && /免费\/减免/.test(usage.note || '');
@@ -265,13 +273,13 @@ const usageCurrentOk = hasCurrentUsage
      utypes.every((t) => t.amount >= 0 && t.count >= 1 && t.label === usage.typeLabels?.[t.type]) &&
      !!uc.latest && uc.latest.convId === uc.convId && uc.latest.updates >= 1 && near(uc.latest.total, latestPkgSum) && !!uc.latest.primaryTypeLabel)
   : (uc.messageCount === 0 && uc.total === 0 && !uc.latest && !uc.latestCharged);
-check('真实额度消耗：本会话累计按消息去重、分类型拆分与总额自洽（当前会话无记录时诚实为 0），余额明确未缓存',
+check('真实额度消耗：本会话累计按消息去重、分类型拆分与总额自洽（当前会话无记录时诚实为 0），余额明确本地不可读（日志不含余额）',
   usageBaseOk && usageCurrentOk,
   `本会话 ${uc.total} 点 / ${uc.messageCount} 条（计费 ${uc.chargedCount} 免费 ${uc.freeCount}）· 类型 ${utypes.map((t) => t.label + ':' + t.amount).join(' ')} · 日志 ${usage.coverage?.fileCount} 文件/${usage.coverage?.messageCount} 条消息/${usage.coverage?.eventUpdates} 次事件 · 最近一轮 ${uc.latest?.total} 点 ${uc.latest?.primaryTypeLabel}`);
-check('真实额度：全日志最近一轮与当前会话归属清晰（outsideCurrent 与 convId 一致）',
+check('真实额度：全部日志中最近一条（可能属于其它会话）与当前会话归属清晰（outsideCurrent 与 convId 一致）',
   !!usage.latest && typeof usage.latest.outsideCurrent === 'boolean' && usage.latest.outsideCurrent === (usage.latest.convId !== uc.convId) && usage.latest.updates >= 1,
   `latest=${usage.latest?.convId === uc.convId ? '当前会话' : '其它会话'} ${usage.latest?.total} 点 · updates=${usage.latest?.updates}`);
-check('真实额度：本轮真实消耗取最近计费轮 latestCharged，免费/减免轮不把主数字冲成 0（当前会话无记录时为空不伪造）',
+check('真实额度：最近计费轮消耗取最近计费轮 latestCharged，免费/减免轮不把主数字冲成 0（当前会话无记录时为空不伪造）',
   hasCurrentUsage
     ? (!!uc.latestCharged && uc.latestCharged.total > 0 && uc.latestCharged.free === false && uc.latestCharged.convId === uc.convId &&
        (uc.latest.messageId === uc.latestCharged.messageId || (uc.latest.free === true && uc.latest.total === 0 && uc.latest.recv >= uc.latestCharged.recv)) &&
@@ -281,11 +289,11 @@ check('真实额度：本轮真实消耗取最近计费轮 latestCharged，免�
 
 const quota = snap.doubao?.quota || {};
 const cc = snap.doubao?.composition || {};
-check('本地估算辅助：倍率 × 整会话可见 tokens 自洽，且不与真实消耗混淆、余额未缓存',
+check('本地估算辅助：倍率 × 整会话可见 tokens 自洽，且不与真实消耗混淆、余额本地不可读（日志不含余额）',
   quota.estimated === true && quota.priceMultiplier === 0.01 && quota.tokensEst === cc.totalTokens &&
   quota.weightedEst === Math.round(cc.totalTokens * 0.01) && quota.realQuotaAvailable === false &&
   quota.recentSends >= 1 && (!quota.lastSent || quota.lastSent.effortName === ef.label) &&
-  /非账单|不等同/.test(quota.note || '') && /未缓存/.test(quota.note || '') && /commerce_usage_data_v1/.test(quota.note || ''),
+  /非账单|不等同/.test(quota.note || '') && /本地不可读/.test(quota.note || '') && /日志不含余额/.test(quota.note || '') && /commerce_usage_data_v1/.test(quota.note || ''),
   `倍率=${quota.priceMultiplier}x tokens=${quota.tokensEst} → ≈${quota.weightedEst} 单位（辅助）`);
 
 // ---------------------------------------------------------------- 4. Current-window context usage
@@ -309,8 +317,9 @@ check('当前上下文用量：双轨估算（真值位本地不可读）+ 占�
   ctx.thresholds?.warn === 0.7 && ctx.thresholds?.high === 0.85 &&
   Number.isInteger(ctx.boundaryResets) && ctx.boundaryResets >= 0 &&
   ctx.source === 'doubao-trajectory-reconstruction' && /本地重建/.test(ctx.note || '') && /非服务端/.test(ctx.note || '') &&
+  /估算起点前移/.test(ctx.note || '') && /非豆包真实压缩\/截断/.test(ctx.note || '') && /整会话可见内容累计/.test(ctx.note || '') && /不等于当前上下文窗口用量/.test(ctx.note || '') &&
   /totalTokens/.test(ctx.note || '') && /context_window_usage/.test(ctx.note || '') && /估算超窗/.test(ctx.note || '') && !/100% 截平/.test(ctx.note || ''),
-  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 边界重置 ${ctx.boundaryResets} · 真值 ${ctx.truth?.available ? '可用' : '本地不可读'}`);
+  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 估算起点前移 ${ctx.boundaryResets} · 真值 ${ctx.truth?.available ? '可用' : '本地不可读'}`);
 
 // ---------------------------------------------------------------- 5. Doubao-native context composition
 section('上下文构成（整会话可见内容累计 · 豆包轨迹本地估算）');
@@ -331,9 +340,9 @@ check('工具细分存在且按 tokens 降序', toolList.length >= 1 && toolList
 check('工具细分与工具类分组同口径（完整时求和一致）',
   cc.toolCount > toolList.length || Math.abs(toolList.reduce((s, t) => s + t.tokens, 0) - toolGroupsTok) <= 1,
   `tools=${toolList.reduce((s, t) => s + t.tokens, 0)} groups=${toolGroupsTok}`);
-check('上下文构成标注为整会话累计估算、非当前窗口、非服务端 usage',
+check('上下文构成标注为整会话可见内容累计、仅用于构成分析、不等于当前上下文窗口用量、非服务端 usage',
   cc.estimated === true && cc.source === 'doubao-trajectory' && /本地估算/.test(cc.note || '') && /不代表服务端/.test(cc.note || '') &&
-  /不是当前上下文窗口用量/.test(cc.note || '') && /当前上下文用量/.test(cc.note || ''));
+  /仅用于构成分析/.test(cc.note || '') && /不等于当前上下文窗口用量/.test(cc.note || '') && /当前上下文用量/.test(cc.note || ''));
 
 // ---------------------------------------------------------------- 6. On-demand modules
 section('按需采集（模型目录实时保鲜 / 工程 / 硬件）');
@@ -368,7 +377,7 @@ check('对话模式为 快速 / 专家 且非模型条目', modes.map((m) => m.n
 check('当前模型在目录中命中且唯一高亮', catalog.matched === true && catalog.current?.key === dm.key && catalog.current?.name === dm.label &&
   models.filter((m) => m.isCurrent).length === 1 && dm.catalog?.window === catalog.current?.window,
   `${catalog.current?.name} · ${catalog.current?.windowLabel} · 默认思考 ${catalog.current?.defaultEffort} · 倍率 ${catalog.current?.priceMultiplier}x`);
-check('模型目录快照携带真实模型采样对照（1214 vs 1017 不一致）',
+check('模型目录快照携带发送记录采样（前端日志）对照（1214 vs 1017 不一致）',
   catalog.realSample?.modelKey === rs.modelKey && catalog.realSample?.mismatch === true && catalog.realSample?.declaredVersion === '1214' && catalog.realSample?.keyVersion === '1017');
 const rfc0 = mf.refreshCount || 0;
 const rf = await postJson(`${BASE}/api/catalog/refresh`, {});
@@ -485,8 +494,8 @@ if (fs.existsSync(CHROME)) {
     !doubaoHead.includes('思考') && !doubaoHead.includes('倍率') && !OLD_APP_RE.test(doubaoHead),
     shortText(doubaoHead.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 130));
   const tileLabels = [...heroHtml.matchAll(/<div class="k">([^<]+)<\/div>/g)].map((m) => m[1]);
-  check('首卡降噪：3 个大 KPI（TTFT / 热缓存 / 本轮真实消耗），已去掉「思考强度」KPI',
-    JSON.stringify(tileLabels) === JSON.stringify(['首字延迟 TTFT', '热缓存窗口', '本轮真实消耗']) && heroHtml.includes('kpis k3'),
+  check('首卡降噪：3 个大 KPI（TTFT / 热缓存 / 最近计费轮消耗），已去掉「思考强度」KPI',
+    JSON.stringify(tileLabels) === JSON.stringify(['首字延迟 TTFT', '热缓存窗口', '最近计费轮消耗']) && heroHtml.includes('kpis k3'),
     tileLabels.join(' | '));
   const ctxMainTxt = ((heroHtml.match(/<div class="ctx-num"[^>]*>[\s\S]*?<\/div>/) || [''])[0] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   check('首卡双轨上下文：真值位「豆包上下文用量 / 本地不可读」+ 本地重建估算主数字带 ≈、进度条、70%/85% 阈值与经验口径',
@@ -497,50 +506,70 @@ if (fs.existsSync(CHROME)) {
     heroHtml.includes('口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、本地不可读）') &&
     !/100(\.0)?%/.test(ctxMainTxt) && !/按 100% 截平|估算触顶/.test(heroHtml),
     shortText(ctxMainTxt, 60));
-  check('上下文统计行保留高亮（窗口活跃 / 整会话 .stat-n），不再展示伪「截断 / 压缩重置」计数，折叠细节标注重建边界口径',
+  check('上下文统计行保留高亮（窗口内活跃轨迹 / 整会话事件 .stat-n），不再展示伪「截断 / 压缩重置」计数，折叠细节标注估算起点前移口径',
     (heroHtml.match(/class="stat-n"/g) || []).length >= 2 &&
-    /<span>窗口活跃 <b class="stat-n">[\d,]+<\/b> 事件 · 整会话 <b class="stat-n">[\d,]+<\/b> 条/.test(heroHtml) &&
+    /<span>窗口内活跃轨迹 <b class="stat-n">[\d,]+<\/b> 条 · 整会话共 <b class="stat-n">[\d,]+<\/b> 条事件/.test(heroHtml) &&
     !/次压缩重置/.test(heroHtml) && !/次截断/.test(heroHtml) && !/最近压缩/.test(heroHtml) && !/截平/.test(heroHtml) &&
-    heroHtml.includes('上下文重建') && heroHtml.includes('非豆包真实压缩/截断') &&
+    heroHtml.includes('上下文重建') && heroHtml.includes('估算起点前移（本地重建口径，非豆包真实压缩/截断）') &&
+    heroHtml.includes('估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断') &&
     /\.ctx-foot b\.stat-n\{[^}]*color:#7dd3fc[^}]*background:rgba\(56,189,248,\.13\)/.test(dom),
-    `stat-n × ${(heroHtml.match(/class="stat-n"/g) || []).length} · ${shortText((heroHtml.match(/<span>窗口活跃[\s\S]*?<\/span><\/div>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 140)}`);
+    `stat-n × ${(heroHtml.match(/class="stat-n"/g) || []).length} · ${shortText((heroHtml.match(/<span>窗口内活跃轨迹[\s\S]*?<\/span><\/div>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 140)}`);
   const heroHead = heroHtml.slice(0, heroHtml.indexOf('<details class="hero-more"'));
   const heroExpectedTitle = `${dm.label || 'DeepSeek V4.1 Flash'} ${rs.keyVersion || '1017'}`;
   check('首卡模型名后直接显示实读采样版本（如 DeepSeek V4.1 Flash 1017），已去掉不一致告警徽标；思考强度/模型配置/轨迹收进次级折叠',
     heroHtml.includes(`>${heroExpectedTitle}</span>`) &&
-    !heroHead.includes('真实采样') && !heroHead.includes('菜单标称') && heroHtml.includes('<details class="hero-more" data-keep="hero-more">') &&
+    !heroHead.includes('发送记录采样') && !heroHead.includes('菜单标称') && heroHtml.includes('<details class="hero-more" data-keep="hero-more">') &&
     !heroHead.includes('思考强度') && heroHtml.includes('思考强度（实读）') && heroHtml.includes(`${ef.label}（level ${ef.level} / 5 档`) &&
-    heroHtml.includes('不一致：菜单标称 1214 ≠ 真实采样键后缀 1017'),
-    `hero-title=${heroExpectedTitle} · 折叠详情保留采样对照`);
-  check('上下文构成卡：占比最高 + 分组 + 工具细分 + 吞吐与首字（注明整会话累计 ≠ 当前窗口）',
+    heroHtml.includes('发送记录采样（前端日志）') && heroHtml.includes('仅代表豆包前端发送记录，不等同服务端实际推理模型') &&
+    heroHtml.includes('不一致：菜单标称 1214 ≠ 采样键后缀 1017') &&
+    (heroHtml.includes('已核对项一致（缺少：') || heroHtml.includes('当前选择、最近发送、最近计费一致')),
+    `hero-title=${heroExpectedTitle} · 折叠详情保留发送记录采样对照`);
+  check('上下文构成卡：占比最高 + 分组 + 工具细分 + 吞吐与首字（整会话可见内容累计仅用于构成分析、不等于当前窗口；TTFT 通俗解释）',
     doubaoHtml.includes('上下文构成') && doubaoHtml.includes('占比最高') && doubaoHtml.includes('豆包轨迹估算') &&
     doubaoHtml.includes('按工具细分') && doubaoHtml.includes('吞吐与首字') && doubaoHtml.includes('首字延迟 TTFT 采样') &&
-    doubaoHtml.includes('整会话可见内容合计') && doubaoHtml.includes('会话累计 ≠ 当前上下文窗口用量'),
+    doubaoHtml.includes('整会话可见内容累计') && doubaoHtml.includes('仅用于构成分析，不等于当前上下文窗口用量') &&
+    doubaoHtml.includes('TTFT（首字延迟）为发送到首段回复的本地估算') &&
+    doubaoHtml.includes('发送到首段回复的本地估算'),
     `top=${cc.top?.label} ${(cc.top?.pct * 100).toFixed(1)}%`);
-  const tileVal = ((heroHtml.match(/<div class="k">本轮真实消耗<\/div><div class="v">([^<]+)/) || [])[1] || '').trim();
-  const tileSub = ((heroHtml.match(/<div class="k">本轮真实消耗<\/div>[\s\S]*?<div class="s">([^<]*)/) || [])[1] || '');
+  const tileVal = ((heroHtml.match(/<div class="k">最近计费轮消耗<\/div><div class="v">([^<]+)/) || [])[1] || '').trim();
+  const tileSub = ((heroHtml.match(/<div class="k">最近计费轮消耗<\/div>[\s\S]*?<div class="s">([^<]*)/) || [])[1] || '');
   const expectTile = uc.latestCharged ? String(uc.latestCharged.total) : '—';
   const tileOk = hasCurrentUsage
-    ? (!!uc.latestCharged && (tileVal === expectTile || Number(tileVal) > 0) && /本轮实读/.test(tileSub) &&
-       doubaoHtml.includes('本轮真实消耗（最近计费轮）') && doubaoHtml.includes('最近计费轮消耗构成'))
+    ? (!!uc.latestCharged && (tileVal === expectTile || Number(tileVal) > 0) && /最近计费轮实读/.test(tileSub) &&
+       doubaoHtml.includes('最近计费轮消耗') && doubaoHtml.includes('最近计费轮消耗构成'))
     : (tileVal === '—' && /暂无消耗记录|—/.test(tileSub));
-  check('额度消耗卡：主口径前端日志实读（本轮真实消耗 = 最近计费轮，不被其后的免费轮冲成 0；累计 + 日志覆盖；无记录时显示 — 不伪造），余额未缓存；本地估算折叠为辅助',
-    doubaoHtml.includes('实读 · 豆包前端日志') && doubaoHtml.includes('本轮真实消耗') && doubaoHtml.includes('本会话累计') &&
+  check('额度消耗卡：主口径前端日志实读（最近计费轮消耗 = 最近计费轮，不被其后的免费轮冲成 0；累计 + 日志覆盖；无记录时显示 — 不伪造），余额本地不可读（日志不含余额）；本地估算折叠为辅助',
+    doubaoHtml.includes('实读 · 豆包前端日志') && doubaoHtml.includes('最近计费轮消耗') && doubaoHtml.includes('本会话累计') &&
     doubaoHtml.includes('日志覆盖') && doubaoHtml.includes('实读豆包前端日志 agent_runtime_chat_cmd_delivery') &&
-    doubaoHtml.includes('真实余额 · 本地未缓存') && doubaoHtml.includes('data-keep="quota-aux"') &&
-    doubaoHtml.includes('本地估算辅助 · 模型倍率 × 可见 tokens') && doubaoHtml.includes('不与上方真实消耗混用') &&
+    doubaoHtml.includes('真实余额 · 本地不可读（日志不含余额）') && doubaoHtml.includes('data-keep="quota-aux"') &&
+    doubaoHtml.includes('本地估算辅助 · 模型倍率 × 可见 tokens') && doubaoHtml.includes('估算额度点（仅本地换算，非真实点数）') &&
+    doubaoHtml.includes('全部日志中最近一条（可能属于其它会话）') && doubaoHtml.includes('不与上方真实消耗混用') &&
     tileOk &&
     (doubaoHtml.includes('已全部覆盖') || doubaoHtml.includes('仅扫描最近')),
-    `本轮=${tileVal} 点（sub: ${shortText(tileSub, 40)}）· latestCharged=${uc.latestCharged?.total} · latest=${uc.latest?.total} ${uc.latest?.primaryTypeLabel} · 本会话累计=${uc.total} 点`);
-  check('热缓存守卫：参考 TTL / 提前预警可调输入与预设、无精确倒计时假精度、口径注明非服务端 TTL，且无重复豆包会话栏',
+    `最近计费轮=${tileVal} 点（sub: ${shortText(tileSub, 40)}）· latestCharged=${uc.latestCharged?.total} · latest=${uc.latest?.total} ${uc.latest?.primaryTypeLabel} · 本会话累计=${uc.total} 点`);
+  check('热缓存守卫：参考 TTL / 提前预警可调输入与预设、无精确倒计时假精度、口径注明本地经验值且非豆包官方缓存时长，且无重复豆包会话栏',
     doubaoHtml.includes('热缓存守卫') && doubaoHtml.includes('自动保温') &&
     doubaoHtml.includes('data-cache-ttl') && doubaoHtml.includes('data-cache-warn') &&
     doubaoHtml.includes('cache-ttl-preset') && doubaoHtml.includes('cache-ttl-save') &&
-    /参考 TTL \d+s（经验值，可调）/.test(doubaoHtml) && doubaoHtml.includes('非豆包服务端 TTL') &&
+    /参考 TTL \d+s（本地经验值，非豆包官方缓存时长，可调）/.test(doubaoHtml) && doubaoHtml.includes('非豆包官方缓存时长') &&
     !doubaoHtml.includes('剩余热窗口 / TTL') && !/热缓存 [^<]*余 \d+:\d\d/.test(doubaoHead) &&
     !rendered.includes('id="cat-live"') && !rendered.includes('id="cat-session"') && !doubaoHtml.includes('class="models-card"'),
     `ttlInput=${(doubaoHtml.match(/data-cache-ttl[^>]*value="(\d+)"/) || [])[1] || '—'}s presets=${(doubaoHtml.match(/data-action="cache-ttl-preset"/g) || []).length}`);
   check('界面无非豆包文案或残留分区', !OLD_APP_RE.test(rendered));
+  {
+    const indexSrc = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const serverSrc = fs.readFileSync(path.join(__dirname, 'server.mjs'), 'utf8');
+    check('可读性文案统一：旧歧义文案已清除，新口径（最近计费轮消耗 / 估算起点前移 / 发送记录采样（前端日志） / 暂无额度日志 / 估算额度点 / 全部日志中最近一条）已落地',
+      !/本轮真实消耗|一致\/暂无可确认差异|真实模型采样|真实余额 · 本地未缓存|标准额度单位|窗口活跃|全日志最近一轮|非豆包服务端 TTL/.test(indexSrc) &&
+      !/本轮真实消耗|一致\/暂无可确认差异|真实模型采样|真实余额 · 本地未缓存|标准单位|全日志最近一轮|非豆包服务端 TTL|模型链路一致/.test(serverSrc) &&
+      indexSrc.includes('最近计费轮消耗') && indexSrc.includes('估算起点前移（本地重建口径，非豆包真实压缩/截断）') &&
+      indexSrc.includes('发送记录采样（前端日志）') && indexSrc.includes('暂无额度日志') &&
+      indexSrc.includes('估算额度点（仅本地换算，非真实点数）') && indexSrc.includes('全部日志中最近一条（可能属于其它会话）') &&
+      indexSrc.includes('窗口内活跃轨迹') && indexSrc.includes('整会话共') &&
+      serverSrc.includes('已核对项一致（缺少：') && serverSrc.includes('当前选择、最近发送、最近计费一致') &&
+      serverSrc.includes('真实余额 · 本地不可读（日志不含余额）') && serverSrc.includes('发送到首段回复的本地估算') &&
+      serverSrc.includes('非豆包官方缓存时长'));
+  }
   check('工程 / 模型 / 硬件默认折叠且未渲染内容',
     ['cat-project', 'cat-models', 'cat-core'].every((id) => {
       const s = rendered.indexOf(`id="${id}"`);
@@ -637,7 +666,7 @@ if (fs.existsSync(CHROME)) {
       window.fetch = function(url, opts){
         if (String(url).indexOf('/api/cache/config') === 0 && opts && opts.method === 'POST') {
           got = JSON.parse(opts.body);
-          var fake = { state:'warm', label:'温', ageSec:42, remainingSec:138, ttlSec:got.ttlSec, warnBeforeSec:got.warnBeforeSec, ttlSource:'config-experience', pct:0.77, enabled:true, autoKeepWarm:false, configured:false, cooldownSec:60, maxPerSession:3, warmCount:0, lastWarmAt:null, lastWarmResult:null, warming:false, command:'', lastActivityAt:Date.now()-42000, note:'本地估算：参考 TTL 为本地可调经验值（非豆包服务端 TTL）' };
+          var fake = { state:'warm', label:'温', ageSec:42, remainingSec:138, ttlSec:got.ttlSec, warnBeforeSec:got.warnBeforeSec, ttlSource:'config-experience', pct:0.77, enabled:true, autoKeepWarm:false, configured:false, cooldownSec:60, maxPerSession:3, warmCount:0, lastWarmAt:null, lastWarmResult:null, warming:false, command:'', lastActivityAt:Date.now()-42000, note:'本地估算：参考 TTL 为本地可调经验值（非豆包官方缓存时长）' };
           return Promise.resolve({ ok: true, status: 200, json: function(){ return Promise.resolve({ ok: true, cacheWatch: fake }); } });
         }
         return orig.apply(this, arguments);
@@ -655,7 +684,7 @@ if (fs.existsSync(CHROME)) {
       /^\d+$/.test(String(cacheUi.before?.ttl || '')) && Number(cacheUi.before?.ttl) >= 15 && Number(cacheUi.before?.warn) >= 5 &&
       JSON.stringify(cacheUi.before?.presets) === JSON.stringify(['60', '120', '180', '300']) &&
       cacheUi.got?.ttlSec === 120 && cacheUi.got?.warnBeforeSec === 30 && cacheUi.afterTtl === '120' &&
-      /参考 TTL 120s（经验值，可调）/.test(cacheUi.cardText || '') && /参考预警提前 30s/.test(cacheUi.cardText || '') && /参考热窗已更新/.test(cacheUi.toast || '') &&
+      /参考 TTL 120s（本地经验值，非豆包官方缓存时长，可调）/.test(cacheUi.cardText || '') && /参考预警提前 30s/.test(cacheUi.cardText || '') && /参考热窗已更新/.test(cacheUi.toast || '') &&
       cacheUi.ver === 'V0.1' && /V0\.1/.test(cacheUi.foot || ''),
       `before=${cacheUi.before?.ttl}/${cacheUi.before?.warn}s → got=${cacheUi.got?.ttlSec}/${cacheUi.got?.warnBeforeSec}s afterInput=${cacheUi.afterTtl} ver=${cacheUi.ver} toast=${shortText(cacheUi.toast || '', 34)}`);
     await sleep(1300); // next real poll restores live cacheWatch
@@ -676,9 +705,10 @@ if (fs.existsSync(CHROME)) {
       /来源签名/.test(mInfo.fresh || '') && /TTL 300s/.test(mInfo.fresh || '') && /数据文件：/.test(mInfo.fresh || '') &&
       /解析器自检：结构校验通过：menu_item_list \d+ 项 → \d+ 模型 \/ \d+ 模式/.test(mInfo.fresh || '') && mInfo.fams === 8,
       shortText(mInfo.fresh || '', 120));
-    check('交互：模型卡展示真实模型采样对照（标称「1214 更新 0.01x」 vs 实际键 person-…-261017 · 1017，标称≠采样）',
-      /菜单标称 ≠ 真实采样/.test(mInfo.sample || '') && /1214 更新 0\.01x/.test(mInfo.sample || '') && /person-deepseek-v4-1-flash-261017/.test(mInfo.sample || '') &&
-      /声明 1214 ≠ 实际 1017/.test(mInfo.sample || '') && /以真实采样为准/.test(mInfo.sample || ''),
+    check('交互：模型卡展示发送记录采样（前端日志）对照（标称「1214 更新 0.01x」 vs 实际键 person-…-261017 · 1017，标称≠采样），注明不等同服务端实际推理模型',
+      /发送记录采样（前端日志）/.test(mInfo.sample || '') && /菜单标称 ≠ 采样键/.test(mInfo.sample || '') && /1214 更新 0\.01x/.test(mInfo.sample || '') && /person-deepseek-v4-1-flash-261017/.test(mInfo.sample || '') &&
+      /声明 1214 ≠ 实际 1017/.test(mInfo.sample || '') && /以采样记录为准/.test(mInfo.sample || '') && /仅代表前端发送记录，不等同服务端实际推理模型/.test(mInfo.sample || '') &&
+      /(已核对项一致（缺少：|当前选择、最近发送、最近计费一致)/.test(mInfo.sample || ''),
       shortText(mInfo.sample || '', 110));
     // real click on refresh button
     await ev(`document.querySelector('#cat-models [data-action="catalog-refresh"]').click()`);
@@ -883,7 +913,7 @@ try {
     } }),
     usageLogLine({ recv: 1798473400000, msgId: 'M4', convId: CID, usage: simpleUsage(0, '每日免费创作额度', '本轮使用每日免费创作额度，不消耗额度') }),
     usageLogLine({ recv: 1798473500000, msgId: 'M3', convId: CID, usage: simpleUsage(12.5, '本轮消耗付费额度', '本轮消耗付费额度 12.5 点，调用模型DeepSeek V4.1 Flash'), modelData }),
-    // 与线上一致：计费轮（M3）之后又来一条 0 点「已减免」免费轮（M6）——最新消息是免费轮，但「本轮真实消耗」应仍取最近计费轮
+    // 与线上一致：计费轮（M3）之后又来一条 0 点「已减免」免费轮（M6）——最新消息是免费轮，但「最近计费轮消耗」仍应取最近计费轮
     usageLogLine({ recv: 1798473550000, msgId: 'M6', convId: CID, usage: {
       summary: { label: '免费', value: '' }, items: [{ label: '本轮消耗已减免', value: '' }], full_text: '本轮消耗免费',
       compact_title: '额度消耗', compact_items: [{ label: '', value: '', value_type: 'deminimis' }], compact_display_mode: 'full_text', compact_full_text: '额度消耗',
@@ -923,28 +953,30 @@ try {
       imCat.matched === true && imCat.current?.windowLabel === '500' && im.catalog?.defaultEffort === '高' && im.catalog?.priceMultiplier === 0.01,
       `${im.label} · ${im.key} · ${im.catalog?.windowLabel} · 倍率 ${im.catalog?.priceMultiplier}x`);
     const imRs = modelSnap.json?.doubao?.realSample || {};
-    check('隔离实例：真实模型采样与菜单标称不一致被标出（1214 更新 0.01x vs 键后缀 1017）；按当前会话取最近发送且模型链路一致不误报',
+    check('隔离实例：发送记录采样（前端日志）与菜单标称不一致被标出（1214 更新 0.01x vs 键后缀 1017）；按当前会话取最近发送且模型链路三方一致不误报',
       imRs.available === true && imRs.modelKey === 'person-deepseek-v4-1-flash-261017' && imRs.effortLevel === 7 &&
       imRs.declaredVersion === '1214' && imRs.keyVersion === '1017' && imRs.mismatch === true &&
       (imRs.catalogTags || []).includes('1214 更新 0.01x') && imCat.realSample?.mismatch === true &&
       imRs.sampleScope === 'current-conversation' && imRs.fallbackToLatest === false && imRs.conversationId === CID &&
       imRs.route?.detected === false && imRs.route?.sentVsSelected === false && imRs.route?.billingVsSelected === false &&
+      imRs.route?.label === '当前选择、最近发送、最近计费一致' && Array.isArray(imRs.route?.missing) && imRs.route.missing.length === 0 &&
       imRs.route?.billing?.available === true && imRs.route?.billing?.modelName === 'DeepSeek V4.1 Flash' && imRs.route?.billing?.fromCharged === true &&
       modelSnap.json?.doubao?.context?.windowSource === 'selected',
-      `${imRs.declaredVersion} vs ${imRs.keyVersion} · route=${imRs.route?.detected} · scope=${imRs.sampleScope} · billing=${imRs.route?.billing?.modelName || '—'}`);
+      `${imRs.declaredVersion} vs ${imRs.keyVersion} · route=${imRs.route?.label} · scope=${imRs.sampleScope} · billing=${imRs.route?.billing?.modelName || '—'}`);
     check('隔离夹具思考强度：取最新一条完整发送（7→最高），忽略残缺事件（缺 reasoning_effort）与其他会话',
       imEffort.available === true && imEffort.level === 7 && imEffort.label === '最高' && imEffort.isMax === true && imEffort.isDefault === false &&
       imEffort.recentSends === 2 && imEffort.lastSent?.sentAt === 1798473000000 && imEffort.lastSent?.conversationId === CID && imEffort.stale === false && imEffort.fallbackToLatest === false,
       `level=${imEffort.level} ${imEffort.label} sends=${imEffort.recentSends} sentAt=${imEffort.lastSent?.sentAt}`);
-    check('隔离夹具额度估算辅助：倍率 0.01x × 整会话可见 tokens，真实余额未缓存',
+    check('隔离夹具额度估算辅助：倍率 0.01x × 整会话可见 tokens，真实余额本地不可读（日志不含余额）',
       imQuota.priceMultiplier === 0.01 && imQuota.tokensEst === modelSnap.json?.doubao?.composition?.totalTokens &&
       imQuota.weightedEst === Math.round(imQuota.tokensEst * 0.01) && imQuota.realQuotaAvailable === false && imQuota.lastSent?.effortName === '最高' &&
       /非账单/.test(imQuota.note || ''),
       `tokens=${imQuota.tokensEst} → ≈${imQuota.weightedEst} 单位（辅助）`);
     const hf0 = await fetchJson(`${tBase}/api/handoff`);
-    check('进度摘要（当前选择 = 采样模型）：真实模型采样不一致（1214 vs 1017）写入摘要；「本轮真实消耗」取最近计费轮 M3 并单列其后的免费/已减免轮',
-      /真实模型采样（前端日志 before_message_sending 实读）：DeepSeek V4\.1 Flash · 键 person-deepseek-v4-1-flash-261017 · ⚠ 菜单标称「1214 更新」与实际采样键日期 1017 不一致/.test(hf0.json?.markdown || '') &&
-      /本轮真实消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：12\.5 点（付费额度 · DeepSeek V4\.1 Flash）/.test(hf0.json?.markdown || '') &&
+    check('进度摘要（当前选择 = 采样模型）：发送记录采样（前端日志）不一致（1214 vs 1017）写入摘要；「最近计费轮消耗」取最近计费轮 M3 并单列其后的免费/已减免轮',
+      /发送记录采样（前端日志 before_message_sending 实读）：DeepSeek V4\.1 Flash · 键 person-deepseek-v4-1-flash-261017 · ⚠ 菜单标称「1214 更新」与实际采样键日期 1017 不一致/.test(hf0.json?.markdown || '') &&
+      /仅代表前端发送记录，不等同服务端实际推理模型/.test(hf0.json?.markdown || '') &&
+      /最近计费轮消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：12\.5 点（付费额度 · DeepSeek V4\.1 Flash）/.test(hf0.json?.markdown || '') &&
       /其后最新一条消息为免费\/减免 0 点（已减免 · 本轮消耗免费/.test(hf0.json?.markdown || '') &&
       /本会话累计真实消耗（按消息去重）：131\.65 点 · 5 条消息（计费 3 \/ 免费或减免 2）/.test(hf0.json?.markdown || ''),
       `len=${(hf0.json?.markdown || '').length}`);
@@ -967,12 +999,12 @@ try {
       uc0.latestCharged?.primaryType === 'paid' && uc0.latestCharged?.primaryTypeLabel === '付费额度' &&
       (uc0.latestCharged?.modelKeys || []).includes('deepseek-v4.1-flash') && (uc0.latestCharged?.modelNames || []).includes('DeepSeek V4.1 Flash'),
       `latest=${uc0.latest?.messageId} ${uc0.latest?.total} ${uc0.latest?.primaryTypeLabel} · latestCharged=${uc0.latestCharged?.messageId} ${uc0.latestCharged?.total} ${uc0.latestCharged?.primaryTypeLabel} · waived=${ub.waived}`);
-    check('隔离夹具真实额度：跨会话隔离 + 全日志最近一轮标 outsideCurrent + 覆盖统计与文件字节一致',
+    check('隔离夹具真实额度：跨会话隔离 + 全部日志中最近一条（可能属于其它会话）标 outsideCurrent + 覆盖统计与文件字节一致',
       u0.latest?.convId === OTHER && u0.latest?.messageId === 'M9' && u0.latest?.total === 5 && u0.latest?.outsideCurrent === true &&
       u0.coverage?.fileCount === 1 && u0.coverage?.files?.[0] === 'saman_frontend_2026.1229.0.log' && u0.coverage?.messageCount === 6 && u0.coverage?.eventUpdates === 7 &&
       u0.coverage?.filesOnDisk === 1 && u0.coverage?.maxFiles >= 3 &&
       u0.coverage?.firstAt === 1798473100000 && u0.coverage?.lastAt === 1798473600000 && u0.coverage?.scannedBytes === fs.statSync(logFile).size &&
-      u0.balance?.available === false && /未缓存/.test(u0.balance?.label || ''),
+      u0.balance?.available === false && /本地不可读/.test(u0.balance?.label || '') && /日志不含余额/.test(u0.balance?.label || ''),
       `allMsgs=${u0.coverage?.messageCount} updates=${u0.coverage?.eventUpdates} scanned=${u0.coverage?.scannedBytes}B filesOnDisk=${u0.coverage?.filesOnDisk}`);
 
     // ---- incremental append: only appended bytes read, new message counted
@@ -1103,17 +1135,18 @@ try {
     const md = hf.json?.markdown || '';
     const handoffOk = hf.status === 200 && hf.json?.ok === true && /进度摘要/.test(md) && /豆包模型：Kimi K3\.2 Flash/.test(md) &&
       /思考强度：最高（level 7 \/ 默认 高/.test(md) && /待下次发送确认/.test(md) &&
-      /当前上下文用量（本地轨迹重建估算，非服务端数值）：/.test(md) && /整会话累计 ~\d+ tok（非窗口）/.test(md) && /豆包「上下文用量」真值：本地不可读/.test(md) &&
+      /当前上下文用量（本地轨迹重建估算，非服务端数值）：/.test(md) && /整会话可见内容累计 ~\d+ tok（仅用于构成分析，不等于当前上下文窗口用量）/.test(md) && /豆包「上下文用量」真值：本地不可读/.test(md) &&
       !/按 100% 截平|次截断/.test(md) &&
-      /本轮真实消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：3 点（付费额度 · DeepSeek V4\.1 Flash）/.test(md) &&
+      /最近计费轮消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：3 点（付费额度 · DeepSeek V4\.1 Flash）/.test(md) &&
       !/其后最新一条消息/.test(md) &&
       /本会话累计真实消耗（按消息去重）：134\.65 点 · 6 条消息（计费 4 \/ 免费或减免 2）/.test(md) && /拆分：.*活动赠送 113\.29 点.*体验套餐 5\.86 点.*付费额度 15\.5 点/.test(md) &&
-      /真实余额：真实余额 · 本地未缓存/.test(md) &&
-      /真实模型采样（前端日志 before_message_sending 实读）：DeepSeek V4\.1 Flash · 键 person-deepseek-v4-1-flash-261017/.test(md) &&
-      /额度本地估算（辅助，非账单）：模型倍率 0\.02x × 整会话可见内容 ~\d+ tok ≈ \d+ 标准单位/.test(md) &&
+      /真实余额：真实余额 · 本地不可读（日志不含余额）/.test(md) &&
+      /发送记录采样（前端日志 before_message_sending 实读）：DeepSeek V4\.1 Flash · 键 person-deepseek-v4-1-flash-261017/.test(md) &&
+      /仅代表前端发送记录，不等同服务端实际推理模型/.test(md) &&
+      /额度本地估算（辅助，非账单）：模型倍率 0\.02x × 整会话可见内容 ~\d+ tok ≈ \d+ 估算额度点（仅本地换算，非真实点数）/.test(md) &&
       /豆包模型目录：4 个模型 \/ 2 个对话模式 · 来源 豆包模型目录夹具（测试源） · 有效 · 最近刷新 .+ · 签名 [0-9a-f]{12}/.test(md) &&
-      /上下文构成（整会话可见内容累计估算，非当前窗口）：工具结果占比最高/.test(md) && /TTFT (\d+|—) ms/.test(md) && !OLD_APP_RE.test(md);
-    check('进度摘要接口携带：上下文用量 / 真实消耗（本轮+累计）/ 真实采样不一致 / 目录 freshness / 估算辅助 / 组成 / 热缓存', handoffOk, `len=${md.length}`);
+      /上下文构成（整会话可见内容累计，仅用于构成分析，不等于当前上下文窗口用量）：工具结果占比最高/.test(md) && /TTFT（发送到首段回复的本地估算） (\d+|—) ms/.test(md) && !OLD_APP_RE.test(md);
+    check('进度摘要接口携带：上下文用量 / 真实消耗（最近计费轮+累计）/ 发送记录采样（前端日志）不一致 / 目录 freshness / 估算辅助 / 组成 / 热缓存', handoffOk, `len=${md.length}`);
     if (!handoffOk && process.env.SELFTEST_DEBUG) console.log('--- handoff markdown ---\n' + md + '\n--- end ---');
 
     // ---- unknown model key
@@ -1149,8 +1182,8 @@ try {
       if (['cooling', 'cold'].includes(cwSnap?.state)) sawCoolingOrCold = true;
       if (fs.existsSync(marker) && cwSnap?.lastWarmResult) break;
     }
-    check('热缓存状态随轨迹活动按参考 TTL 推算（热/温 → 可能将冷/可能已冷），label 为模糊措辞、注明非豆包服务端 TTL',
-      sawActiveOrHot && sawCoolingOrCold && /可能/.test(cwSnap?.label || '') && cwSnap?.ttlSource === 'config-experience' && /非豆包服务端 TTL/.test(cwSnap?.note || ''),
+    check('热缓存状态随轨迹活动按参考 TTL 推算（热/温 → 可能将冷/可能已冷），label 为模糊措辞、注明非豆包官方缓存时长',
+      sawActiveOrHot && sawCoolingOrCold && /可能/.test(cwSnap?.label || '') && cwSnap?.ttlSource === 'config-experience' && /非豆包官方缓存时长/.test(cwSnap?.note || ''),
       `state=${cwSnap?.state} label=${cwSnap?.label} remaining=${cwSnap?.remainingSec}s ttlSource=${cwSnap?.ttlSource}`);
     check('自动保温命令实际执行并写入标记文件', fs.existsSync(marker) && cwSnap?.lastWarmResult?.ok === true && cwSnap?.warmCount === 1,
       `warmCount=${cwSnap?.warmCount} result=${JSON.stringify(cwSnap?.lastWarmResult)}`);
@@ -1180,7 +1213,7 @@ try {
     ];
     fs.writeFileSync(traj2, ctxLog(evs));
     let d1 = await waitCtx((d) => d.context?.sessionEvents === 2 && d.context?.usedTokens === 100 && d.model?.key === 'person-deepseek-v4-1-flash-261017');
-    check('上下文①：新会话起点（100 / 500 = 20%，ok，无边界重置；含真值未缓存槽、无伪截断字段）',
+    check('上下文①：新会话起点（100 / 500 = 20%，ok，无估算起点前移；含真值本地不可读槽、无伪截断字段）',
       d1?.context?.available === true && d1?.context?.windowTokens === 500 && d1?.context?.usedTokens === 100 && d1?.context?.pct === 0.2 &&
       d1?.context?.state === 'ok' && d1?.context?.overWindow === false && d1?.context?.boundaryResets === 0 && d1?.context?.truth?.available === false &&
       !('truncations' in (d1?.context || {})) && !('resets' in (d1?.context || {})) && !('capped' in (d1?.context || {})) &&
@@ -1230,11 +1263,13 @@ try {
     fs.appendFileSync(logFile, sendLine({ ts: 1798480000000, effort: '5', model: 'DeepSeek V4.1 Flash', key: 'person-deepseek-v4-1-flash-261017', cid: CID2, event: 'before_message_sending' }) + '\n');
     fs.appendFileSync(logFile, usageLogLine({ recv: 1798480001000, msgId: 'B1', convId: CID2, usage: simpleUsage(1, '本轮消耗付费额度', '本轮消耗付费额度 1 点'), modelData }) + '\n');
     let b1 = await waitCtx((d) => d.realSample?.sentAt === 1798480000000 && d.realSample?.route?.billing?.messageId === 'B1');
-    check('模型链路夹具：当前会话发送 + 最近计费模型可读，与当前选择 DeepSeek 一致（不误报路由）',
+    check('模型链路夹具：当前会话发送 + 最近计费模型可读，与当前选择 DeepSeek 三方齐全且一致（不误报路由）',
       b1?.realSample?.sampleScope === 'current-conversation' && b1?.realSample?.conversationId === CID2 &&
-      b1?.realSample?.route?.detected === false && b1?.realSample?.route?.billing?.fromCharged === true &&
+      b1?.realSample?.route?.detected === false && b1?.realSample?.route?.label === '当前选择、最近发送、最近计费一致' &&
+      Array.isArray(b1?.realSample?.route?.missing) && b1.realSample.route.missing.length === 0 &&
+      b1?.realSample?.route?.billing?.fromCharged === true &&
       b1?.realSample?.route?.billing?.catalogKey === 'person-deepseek-v4-1-flash-261017' && b1?.context?.windowSource === 'selected',
-      `route=${b1?.realSample?.route?.detected} sent=${b1?.realSample?.modelKey} billing=${b1?.realSample?.route?.billing?.modelName || '—'} src=${b1?.context?.windowSource}`);
+      `route=${b1?.realSample?.route?.label} sent=${b1?.realSample?.modelKey} billing=${b1?.realSample?.route?.billing?.modelName || '—'} src=${b1?.context?.windowSource}`);
     selectModel('000005.log', 'person-kimi-k3-2-flash');
     let d7pre = await waitCtx((d) => d.model?.key === 'person-kimi-k3-2-flash' && d.realSample?.route?.detected === true);
     check('模型链路①：切换模型但尚未发送/计费 → 检测到模型路由/切换；窗口按最近计费模型 DeepSeek（500）重算，不误用 Kimi（1000）',
@@ -1250,18 +1285,18 @@ try {
     fs.appendFileSync(logFile, sendLine({ ts: 1798480100000, effort: '5', model: 'Kimi K3.2 Flash', key: 'person-kimi-k3-2-flash', cid: CID2, event: 'before_message_sending' }) + '\n');
     fs.appendFileSync(logFile, usageLogLine({ recv: 1798480101000, msgId: 'B2', convId: CID2, usage: simpleUsage(1, '本轮消耗付费额度', '本轮消耗付费额度 1 点'), modelData: kimiModelData }) + '\n');
     let d7 = await waitCtx((d) => d.context?.windowTokens === 1000 && d.model?.key === 'person-kimi-k3-2-flash' && d.realSample?.route?.detected === false);
-    check('上下文⑦：切换模型窗口（500 → Kimi 1000）且本会话发送/计费确认 Kimi → 链路恢复一致并按新窗口全量重放：重放到 idx6 超窗 → 边界重置到 idx4 后单轮 1250 仍超 1000 → used=1000 / raw=1250 / rawPct=125% / state=over',
+    check('上下文⑦：切换模型窗口（500 → Kimi 1000）且本会话发送/计费确认 Kimi → 链路恢复一致并按新窗口全量重放：重放到 idx6 超窗 → 估算起点前移到 idx4 后单轮 1250 仍超 1000 → used=1000 / raw=1250 / rawPct=125% / state=over',
       d7?.context?.windowTokens === 1000 && d7?.context?.windowLabel === '1k' && d7?.context?.usedTokens === 1000 && d7?.context?.rawUsedTokens === 1250 &&
       d7?.context?.overWindow === true && near(d7?.context?.pct, 1, 1e-9) && near(d7?.context?.rawPct, 1.25, 1e-9) &&
       d7?.context?.state === 'over' && d7?.context?.barPct === 1 && d7?.context?.boundaryResets === 1 &&
       d7?.context?.boundaryIdx === 4 && d7?.context?.activeEvents === 3 && d7?.context?.sessionEvents === 7 && d7?.context?.totalTokens === 1950 &&
       d7?.context?.lastResetAt === null && d7?.context?.matched === true && d7?.context?.windowSource === 'selected' &&
-      d7?.realSample?.route?.detected === false && d7?.realSample?.modelKey === 'person-kimi-k3-2-flash',
-      `${d7?.context?.usedTokens}/${d7?.context?.windowTokens}(${d7?.context?.windowLabel}) · raw=${d7?.context?.rawUsedTokens} (${pct1(d7?.context?.rawPct || 0)}) · ${d7?.context?.state} · resets=${d7?.context?.boundaryResets} · route=${d7?.realSample?.route?.detected}`);
+      d7?.realSample?.route?.detected === false && d7?.realSample?.route?.label === '当前选择、最近发送、最近计费一致' && d7?.realSample?.modelKey === 'person-kimi-k3-2-flash',
+      `${d7?.context?.usedTokens}/${d7?.context?.windowTokens}(${d7?.context?.windowLabel}) · raw=${d7?.context?.rawUsedTokens} (${pct1(d7?.context?.rawPct || 0)}) · ${d7?.context?.state} · resets=${d7?.context?.boundaryResets} · route=${d7?.realSample?.route?.label}`);
     // new user turn after window change resets boundary to the new turn
     appendEv({ role: 'user', content: 'g'.repeat(95) }); // +25 → 1275 > 1000 且新用户轮 idx7 → 重置到 idx7 (25)
     let d7b = await waitCtx((d) => d.context?.sessionEvents === 8);
-    check('上下文⑦b：估算超窗后追加新用户消息 → 边界重置到最近用户轮（25 / 1000 = 2.5% ok，边界重置 2 次，解除超窗）',
+    check('上下文⑦b：估算超窗后追加新用户消息 → 估算起点前移到最近用户轮（25 / 1000 = 2.5% ok，估算起点前移 2 次，解除超窗）',
       d7b?.context?.usedTokens === 25 && d7b?.context?.rawUsedTokens === 25 && near(d7b?.context?.pct, 0.025, 1e-9) &&
       d7b?.context?.state === 'ok' && d7b?.context?.overWindow === false && d7b?.context?.barPct === 0.025 &&
       d7b?.context?.boundaryResets === 2 && d7b?.context?.activeEvents === 1 &&

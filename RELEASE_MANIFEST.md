@@ -36,7 +36,7 @@
 ## 自包含技能包（V0.1）
 
 - 上传豆包自定义技能时，使用 `dist\local-session-monitor\` 文件夹或 `dist\local-session-monitor-skill-V0.1.zip`。
-- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: local-session-monitor`，`description` 146 字符，整包 < 16MB。
+- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: local-session-monitor`，`description` 167 字符，整包 < 16MB。
 - 包内 `launch.ps1`、`server.mjs`、`index.html` 等同级平铺，自包含运行；不依赖外部工作区路径。可用 `LOCAL_SESSION_MONITOR_HOME` 指定包目录，或由技能自动探测常见位置。
 
 ## 首启行为

@@ -723,13 +723,13 @@ function summaryHtml(c, snap) {
     return '<section class="card cache-card">' +
       '<div class="card-head"><div class="head-left"><span class="card-title">热缓存守卫</span><span class="badge amber">本地估算</span><span class="badge ' + c + '">' + esc(statusTxt) + '</span></div>' +
       '<label class="cache-toggle"><input type="checkbox" data-action="cache-auto"' + (cw.autoKeepWarm ? ' checked' : '') + '><span>自动保温</span></label></div>' +
-      '<div class="cache-main"><div class="cache-count"><div class="cache-remain">' + esc(statusTxt) + '</div><div class="meta">' + esc(ageTxt) + ' · 参考 TTL ' + esc(cw.ttlSec) + 's（经验值，可调）</div></div>' +
+      '<div class="cache-main"><div class="cache-count"><div class="cache-remain">' + esc(statusTxt) + '</div><div class="meta">' + esc(ageTxt) + ' · 参考 TTL ' + esc(cw.ttlSec) + 's（本地经验值，非豆包官方缓存时长，可调）</div></div>' +
       '<div class="cache-meter"><div class="bar"><i style="width:' + pct.toFixed(1) + '%;background:linear-gradient(90deg,#34d399,#22d3ee 55%,#fbbf24)"></i></div>' +
       '<div class="cache-meta"><span>参考余量比例 ' + Math.round(pct) + '%（按参考 TTL 推算）</span><span>参考预警提前 ' + esc(cw.warnBeforeSec) + 's</span></div></div></div>' +
       '<div class="rows">' +
         '<div class="row"><span>自动保温</span><b>' + esc(autoHint) + '</b></div>' +
         '<div class="row"><span>上次保温</span><b>' + esc(lastWarm) + '</b></div>' +
-        '<div class="row"><span>口径</span><b>参考 TTL 为本地经验值（非豆包服务端 TTL），状态仅作提前预警参考</b></div>' +
+        '<div class="row"><span>口径</span><b>参考 TTL 为本地经验值（非豆包官方缓存时长），状态仅作提前预警参考</b></div>' +
         '<div class="row"><span>命令边界</span><b>自动保温命令会在本机 shell 执行，仅填写你信任的命令；不需要时保持关闭</b></div>' +
       '</div>' +
       '<div class="cache-cfg"><label>参考 TTL <input type="number" inputmode="numeric" min="15" max="3600" step="15" data-cache-ttl value="' + esc(cw.ttlSec) + '"> 秒</label>' +
@@ -845,7 +845,7 @@ function modelConfigText(m) {
     } else if (st === 'high') { hint = '已超 85% 偏高阈值（估算）；真实占用以豆包「上下文用量」为准'; hintCls = 'high-t'; }
     else if (st === 'warn') { hint = '已超 70% 提醒阈值（估算）'; hintCls = 'warn-t'; }
     else if (st === 'unknown-window') { hint = '当前模型未命中模型目录，无法计算占比'; hintCls = 'warn-t'; }
-    var statsHtml = '窗口活跃 <b class="stat-n">' + fmtNum(ctx.activeEvents || 0) + '</b> 事件 · 整会话 <b class="stat-n">' + fmtNum(ctx.sessionEvents || 0) + '</b> 条';
+    var statsHtml = '窗口内活跃轨迹 <b class="stat-n">' + fmtNum(ctx.activeEvents || 0) + '</b> 条 · 整会话共 <b class="stat-n">' + fmtNum(ctx.sessionEvents || 0) + '</b> 条事件';
     var estLine = '';
     if (truthOk && ctx.available) {
       estLine = '<div class="ctx-est-line">本地重建估算（参考，经验口径）：≈ ' + esc(fmtTok1(ctx.usedTokens || 0)) +
@@ -865,7 +865,7 @@ function modelConfigText(m) {
   }
 
   function usageLatestText(u) {
-    if (!u || !u.available) return { txt: '未缓存', sub: '豆包前端日志未扫描到额度事件', cls: 'muted' };
+    if (!u || !u.available) return { txt: '暂无额度日志', sub: '豆包前端日志未扫描到额度事件', cls: 'muted' };
     var cur = u.current || {};
     var latest = cur.latest || null;
     var charged = cur.latestCharged || null;
@@ -873,10 +873,10 @@ function modelConfigText(m) {
     if (!pick) return { txt: '—', sub: '本会话暂无消耗记录', cls: 'muted' };
     var newerFree = !!(charged && latest && latest.messageId !== charged.messageId && latest.recv >= charged.recv && (latest.free || latest.total === 0));
     if (charged) {
-      return { txt: fmtPts(charged.total), sub: (charged.primaryTypeLabel || '消耗') + ' · 本轮实读' + (newerFree ? ' · 其后 1 轮免费' : ''), cls: 'good' };
+      return { txt: fmtPts(charged.total), sub: (charged.primaryTypeLabel || '消耗') + ' · 最近计费轮实读' + (newerFree ? ' · 其后 1 轮免费/0 点' : ''), cls: 'good' };
     }
-    if (latest.free) return { txt: '0', sub: (latest.primaryTypeLabel || '免费轮') + ' · 本轮实读', cls: 'cyan' };
-    return { txt: fmtPts(latest.total), sub: (latest.primaryTypeLabel || '消耗') + ' · 本轮实读', cls: 'good' };
+    if (latest.free) return { txt: '0', sub: (latest.primaryTypeLabel || '免费轮') + ' · 最近一轮实读（本会话暂无计费轮）', cls: 'cyan' };
+    return { txt: fmtPts(latest.total), sub: (latest.primaryTypeLabel || '消耗') + ' · 最近一轮实读（本会话暂无计费轮）', cls: 'good' };
   }
 
   function doubaoHero(d, cw) {
@@ -903,37 +903,39 @@ function modelConfigText(m) {
     }
     var cwMain = cw ? esc(cw.label || '未知') : '—';
     var cwSub = cw
-      ? '本地估算' + (cw.ageSec != null ? ' · 距活动 ' + Math.round(cw.ageSec) + 's' : '') + ' · 参考 TTL ' + esc(cw.ttlSec || 0) + 's（可调）'
+      ? '本地估算' + (cw.ageSec != null ? ' · 距活动 ' + Math.round(cw.ageSec) + 's' : '') + ' · 参考 TTL ' + esc(cw.ttlSec || 0) + 's（本地经验值，非豆包官方缓存时长）'
       : '等待热缓存估算';
     var ul = usageLatestText(u);
     var cur = u.current || {};
     var curSub = u.available && cur.total != null
       ? '本会话累计 ' + fmtPts(cur.total) + ' 点 · ' + (cur.chargedCount || 0) + ' 轮计费' + (cur.freeCount ? ' + ' + cur.freeCount + ' 轮免费' : '')
-      : '等待前端日志实读';
+      : '等待额度日志';
     var curModel = m.catalog || null;
     var cfgTxt = curModel ? modelConfigText(curModel) : '';
     var rsTxt;
     if (rs.available) {
       rsTxt = (rs.mismatch
-        ? '<span style="color:#fde68a">不一致：菜单标称 ' + esc(rs.declaredVersion || '—') + ' ≠ 真实采样键后缀 ' + esc(rs.keyVersion || '—') + '</span>'
+        ? '<span style="color:#fde68a">不一致：菜单标称 ' + esc(rs.declaredVersion || '—') + ' ≠ 采样键后缀 ' + esc(rs.keyVersion || '—') + '</span>'
         : '一致：标称 ' + esc(rs.declaredVersion || '—') + ' = 采样键后缀 ' + esc(rs.keyVersion || '—')) +
         ' · ' + clock(rs.sentAt) + ' · ' + esc(rs.modelName || '—') + ' · <span class="mono">' + esc(rs.modelKey || '—') + '</span>';
     } else {
-      rsTxt = esc(rs.note || '尚未读到最近发送的真实模型键');
+      rsTxt = esc(rs.note || '尚未读到最近发送的采样记录');
     }
     var routeTxt;
+    var routeLabel = route.label || (route.detected ? '检测到模型路由/切换' : '');
+    var routeHasAny = !!(route.selected || route.sent || (route.billing && route.billing.available));
     if (route.detected) {
-      routeTxt = '<span style="color:#fde68a">检测到模型路由/切换</span> · 当前选择 ' + esc(route.selected?.name || '—') +
+      routeTxt = '<span style="color:#fde68a">' + esc(routeLabel || '检测到模型路由/切换') + '</span> · 当前选择 ' + esc(route.selected?.name || '—') +
         ' · 最近发送 ' + esc(route.sent?.name || '—') +
         ' · 最近计费 ' + esc(route.billing?.modelName || '—') +
         (route.note ? '<br>' + esc(route.note) : '');
-    } else if (route.selected) {
-      routeTxt = '一致/暂无可确认差异 · 当前选择 ' + esc(route.selected?.name || '—') +
+    } else if (routeHasAny) {
+      routeTxt = esc(routeLabel || '已核对项一致') + ' · 当前选择 ' + esc(route.selected?.name || '—') +
         ' · 最近发送 ' + esc(route.sent?.name || '—') +
         ' · 最近计费 ' + esc(route.billing?.modelName || '—') +
         (route.note ? '<br>' + esc(route.note) : '');
     } else {
-      routeTxt = esc(route.note || '暂无可核对的发送/计费模型记录');
+      routeTxt = esc(routeLabel || route.note || '暂无可核对项（缺少：当前选择、最近发送、最近计费）');
     }
     var effTxt;
     if (ef.available) {
@@ -944,12 +946,13 @@ function modelConfigText(m) {
       effTxt = esc(ef.note || ('尚未读到思考强度 · 菜单默认 ' + (ef.defaultName || '—')));
     }
     var ctxEvents = ctx.available
-      ? fmtNum(ctx.activeEvents || 0) + ' / ' + fmtNum(ctx.sessionEvents || 0) + ' 条事件' +
-        (ctx.boundaryResets ? ' · 边界重置 ' + (Number(ctx.boundaryResets) || 0) + ' 次（本地重建口径，非豆包真实压缩/截断）' : ' · 无边界重置（本地重建口径，非豆包真实压缩/截断）') +
-        (ctx.lastResetAt ? ' · 最近重置 ' + rel(ctx.lastResetAt) : '') +
-        (ctx.boundaryIdx != null ? ' · 当前边界 #' + ctx.boundaryIdx : '') +
+      ? '窗口内活跃轨迹 ' + fmtNum(ctx.activeEvents || 0) + ' 条 / 整会话 ' + fmtNum(ctx.sessionEvents || 0) + ' 条事件' +
+        (ctx.boundaryResets ? ' · 估算起点前移 ' + (Number(ctx.boundaryResets) || 0) + ' 次（本地重建口径，非豆包真实压缩/截断）' : ' · 无估算起点前移（本地重建口径，非豆包真实压缩/截断）') +
+        (ctx.lastResetAt ? ' · 最近前移 ' + rel(ctx.lastResetAt) : '') +
+        (ctx.boundaryIdx != null ? ' · 当前估算起点 #' + ctx.boundaryIdx : '') +
         (ctx.overWindow ? ' · 估算超窗（原始 ~' + fmtTok1(ctx.rawUsedTokens) + '，约 ' + fmtPct(ctx.rawPct, 1) + ' 窗口）' : '')
       : '等待轨迹';
+    var ulVal = u.available ? esc(ul.txt) + ' <span class="vsub">点</span>' : esc(ul.txt);
     return '<section class="card db-hero">' +
       '<div class="hero-top"><div style="min-width:0">' +
         '<div class="eyebrow">当前豆包会话</div>' +
@@ -957,21 +960,21 @@ function modelConfigText(m) {
       '</div></div>' +
       ctxBlockHtml(ctx) +
       '<div class="kpis k3" style="margin-top:12px;margin-bottom:0">' +
-        '<div class="tile"><div class="k">首字延迟 TTFT</div><div class="v">' + fmtMs(tt.avg) + '</div><div class="s">最近 ' + fmtMs(tt.last) + ' · ' + (tt.samples || 0) + ' 次采样</div></div>' +
+        '<div class="tile"><div class="k">首字延迟 TTFT</div><div class="v">' + fmtMs(tt.avg) + '</div><div class="s">发送到首段回复的本地估算 · 最近 ' + fmtMs(tt.last) + ' · ' + (tt.samples || 0) + ' 次采样</div></div>' +
         '<div class="tile"><div class="k">热缓存窗口</div><div class="v">' + cwMain + '</div><div class="s">' + cwSub + '</div></div>' +
-        '<div class="tile"><div class="k">本轮真实消耗</div><div class="v">' + esc(ul.txt) + ' <span class="vsub">点</span></div><div class="s">' + esc(ul.sub) + ' · ' + esc(curSub) + '</div></div>' +
+        '<div class="tile"><div class="k">最近计费轮消耗</div><div class="v">' + ulVal + '</div><div class="s">' + esc(ul.sub) + ' · ' + esc(curSub) + '</div></div>' +
       '</div>' +
       '<details class="hero-more" data-keep="hero-more"><summary>会话细节 · 思考强度 / 模型配置 / 轨迹 / 采样对照 <span class="tiny">实读与估算分列</span></summary>' +
         '<div class="rows">' +
           row('当前模型键', (m.available && m.key ? '<span class="mono">' + esc(m.key) + '</span> · ' + esc(m.sourceLabel || '豆包本地模型选择') : esc(m.note || '未读到豆包模型'))) +
-          row('真实模型采样', rsTxt + (rs.fallbackToLatest ? '<br><span class="tiny">当前会话尚无发送记录，以上为回退的最近一次发送</span>' : '')) +
+          row('发送记录采样（前端日志）', rsTxt + (rs.fallbackToLatest ? '<br><span class="tiny">当前会话尚无发送记录，以上为回退的最近一次发送</span>' : '')) +
           row('模型链路（选择 / 发送 / 计费）', routeTxt) +
           row('思考强度（实读）', effTxt) +
           row('模型配置', cfgTxt ? esc(cfgTxt) : '—') +
           row('轨迹', d.ok ? ((d.idleSec != null ? esc(d.idleSec) + 's 前活动 · ' : '') + (totals.assistantSteps || 0) + ' 步 / ' + (d.lineCount != null ? esc(d.lineCount) : '—') + ' 行轨迹 · 输出估算 ≈ ' + fmtNum(totals.tokensEst || 0) + ' tok · 平均 ' + (d.tpsAvg != null ? Number(d.tpsAvg).toFixed(1) : '—') + ' tok/s') : '尚未连接豆包会话轨迹') +
           row('上下文重建', ctxEvents) +
         '</div>' +
-        '<div class="note">' + esc(ctx.note || '') + '<br>模型、思考强度、真实模型采样与前端口径消费为豆包本地实读；当前上下文用量为本地重建估算（豆包真值本地不可读）、速率、TTFT、热缓存为本地估算，均非服务端统计。</div>' +
+        '<div class="note">' + esc(ctx.note || '') + '<br>估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断。<br>模型、思考强度、发送记录采样（前端日志）与前端口径消费为豆包本地实读；发送记录采样仅代表豆包前端发送记录，不等同服务端实际推理模型；当前上下文用量为本地重建估算（豆包真值本地不可读）、速率、TTFT、热缓存为本地估算，均非服务端统计。</div>' +
       '</details>' +
     '</section>';
   }
@@ -1001,19 +1004,21 @@ function modelConfigText(m) {
 function realSampleBox(rs, cur) {
     rs = rs || {};
     if (!rs.available) {
-      return '<div class="sample-box"><div class="sb-title">真实模型采样 <span class="badge muted">未读到</span></div><div class="meta">' + esc(rs.note || '尚未读到最近一次发送的真实模型键（豆包前端日志 before_message_sending 发送时落盘）') + '</div></div>';
+      return '<div class="sample-box"><div class="sb-title">发送记录采样（前端日志） <span class="badge muted">未读到</span></div><div class="meta">' + esc(rs.note || '尚未读到最近一次发送的采样记录（豆包前端日志 before_message_sending 发送时落盘）；仅代表前端发送记录，不等同服务端实际推理模型') + '</div></div>';
     }
     var stBadge = rs.mismatch
-      ? '<span class="badge warn">菜单标称 ≠ 真实采样</span>'
-      : (rs.comparable ? '<span class="badge good">菜单标称 = 真实采样</span>' : '<span class="badge muted">暂无法对照标称版本</span>');
-    var routeBadge = rs.route && rs.route.detected ? '<span class="badge warn">检测到模型路由/切换</span>' : '';
-    var head = '<div class="sb-title">真实模型采样 <span class="badge live">实读</span>' + stBadge + routeBadge + '</div>';
-    var meta = '模型 ' + esc(rs.modelName || '—') + ' · 采样键 <code>' + esc(rs.modelKey || '—') + '</code> · 思考 level ' + esc(rs.effortLevel != null ? rs.effortLevel : '—') + ' · 发送于 ' + clock(rs.sentAt) + '（' + rel(rs.sentAt) + '）· 来源：' + esc(rs.sourceLabel || '豆包前端日志') + '。';
+      ? '<span class="badge warn">菜单标称 ≠ 采样键</span>'
+      : (rs.comparable ? '<span class="badge good">菜单标称 = 采样键</span>' : '<span class="badge muted">暂无法对照标称版本</span>');
+    var routeBadge = rs.route && rs.route.detected
+      ? '<span class="badge warn">' + esc(rs.route.label || '检测到模型路由/切换') + '</span>'
+      : (rs.route && rs.route.label ? '<span class="badge ' + (rs.route.label === '当前选择、最近发送、最近计费一致' ? 'good' : 'muted') + '">' + esc(rs.route.label) + '</span>' : '');
+    var head = '<div class="sb-title">发送记录采样（前端日志） <span class="badge live">实读</span>' + stBadge + routeBadge + '</div>';
+    var meta = '模型 ' + esc(rs.modelName || '—') + ' · 采样键 <code>' + esc(rs.modelKey || '—') + '</code> · 思考 level ' + esc(rs.effortLevel != null ? rs.effortLevel : '—') + ' · 发送于 ' + clock(rs.sentAt) + '（' + rel(rs.sentAt) + '）· 来源：' + esc(rs.sourceLabel || '豆包前端日志') + '。仅代表前端发送记录，不等同服务端实际推理模型。';
     if (rs.mismatch) {
       return '<div class="sample-box mismatch">' + head +
         '<div>豆包模型菜单标签写 <b>「' + esc((rs.catalogTags || []).join(' · ') || '—') + '」</b>，标称版本 <b>' + esc(rs.declaredVersion || '—') + '</b>；但最近一次发送实际采样的模型键 <code>' + esc(rs.modelKey || '—') + '</code> 日期后缀为 <b>' + esc(rs.keyVersion || '—') + '</b>，声明 ' + esc(rs.declaredVersion || '—') + ' ≠ 实际 ' + esc(rs.keyVersion || '—') + '。</div>' +
         '<div class="meta">' + meta + '</div>' +
-        '<div class="meta">以真实采样为准：请求实际使用 <code>' + esc(rs.modelKey || '—') + '</code>；目录条目「' + esc((cur && cur.name) || rs.catalogKey || '—') + '」只代表菜单展示与倍率标签，不代表实际推理模型。</div></div>';
+        '<div class="meta">以采样记录为准：前端发送记录实际使用 <code>' + esc(rs.modelKey || '—') + '</code>；目录条目「' + esc((cur && cur.name) || rs.catalogKey || '—') + '」只代表菜单展示与倍率标签，不代表服务端实际推理模型。</div></div>';
     }
     if (!rs.comparable) {
       return '<div class="sample-box">' + head + '<div>' + esc(rs.note || '当前菜单条目与最近采样键无法按版本对照') + '</div><div class="meta">' + meta + '</div></div>';
@@ -1112,7 +1117,7 @@ function realSampleBox(rs, cur) {
       '<div class="comp-topline"><span>占比最高</span><b>' + esc(top.label) + '</b><em>' + fmtPct(top.pct, 1) + '</em><span>· ' + fmtTokens(top.tokens) + ' tokens</span></div></div>' +
       '<div class="comp-bar">' + bar + '</div>' +
       '<div class="comp-legend">' + legend + '</div>' + toolHtml +
-      '<div class="note">整会话可见内容合计 ' + fmtTokens(total) + ' tokens（本地估算；会话累计 ≠ 当前上下文窗口用量，窗口用量见首卡）' + (cc.lineCount != null ? ' · 轨迹 ' + cc.lineCount + ' 行' : '') + '。<br>' + esc(cc.note || '') + '</div>' +
+      '<div class="note">整会话可见内容累计 ' + fmtTokens(total) + ' tokens（本地估算；仅用于构成分析，不等于当前上下文窗口用量，窗口用量见首卡）' + (cc.lineCount != null ? ' · 轨迹 ' + cc.lineCount + ' 行' : '') + '。<br>' + esc(cc.note || '') + '</div>' +
       '</section>';
   }
 
@@ -1141,7 +1146,7 @@ function realSampleBox(rs, cur) {
         '<div class="row"><span>工具耗时</span><b>' + fmtMs(toolMs) + (lastTool ? ' · 最近 ' + esc(lastTool.name || '工具') + ' ' + fmtMs(lastTool.ms) : ' · 尚无工具调用') + '</b></div>' +
         '<div class="row"><span>采样口径</span><b>相邻轨迹事件时间戳估算，非服务端精确计时</b></div>' +
       '</div>' +
-      '<div class="note">速率按助手单步可见输出字符估算 tokens ÷ 相邻事件间隔；TTFT 按用户消息到首条助手消息间隔估算；仅在新事件到达时产生样本。</div>' +
+      '<div class="note">速率按助手单步可见输出字符估算 tokens ÷ 相邻事件间隔；TTFT（首字延迟）为发送到首段回复的本地估算，按用户消息到首条助手消息间隔估算；仅在新事件到达时产生样本。</div>' +
       '</section>';
   }
 
@@ -1161,11 +1166,11 @@ function pkgChips(packages, free) {
     var cur = u.current || {};
     var latest = cur.latest || u.latest || null;     // 最新一条消息（可能是免费/减免轮）
     var charged = cur.latestCharged || null;         // 本会话最近一条计费轮（>0 点）
-    var head = charged || latest;                    // 主数字「本轮真实消耗」优先最近计费轮，与豆包前端「本轮消耗…」一致
+    var head = charged || latest;                    // 主数字「最近计费轮消耗」优先最近计费轮，与豆包前端「本轮消耗…」一致
     var isCurrent = !!(cur.latest || charged);
     var newer = (head && latest && latest.messageId !== head.messageId && latest.recv >= head.recv) ? latest : null;
     var cov = u.coverage || {};
-    var bal = u.balance || { available: false, label: '真实余额 · 本地未缓存', note: '' };
+    var bal = u.balance || { available: false, label: '真实余额 · 本地不可读（日志不含余额）', note: '' };
     var T = u.typeLabels || {};
     var msgTxt = function (m) {
       var amt = (m.free || m.total === 0) ? '0 点 · 免费/减免' : fmtPts(m.total) + ' 点';
@@ -1173,12 +1178,12 @@ function pkgChips(packages, free) {
     };
     var mainNum, mainSub, typeBadge;
     if (!u.available) {
-      mainNum = '<div class="usage-num dim">未缓存</div>';
+      mainNum = '<div class="usage-num dim">暂无额度日志</div>';
       mainSub = '豆包前端日志未扫描到额度消耗事件' + (u.lastError ? '（' + esc(u.lastError) + '）' : '');
       typeBadge = '<span class="badge muted">等待日志实读</span>';
     } else if (head) {
       mainNum = '<div class="usage-num">' + (head.free ? '0' : fmtPts(head.total)) + '<small>点</small></div>';
-      mainSub = (isCurrent ? (charged ? '本轮真实消耗（最近计费轮）' : '本轮真实消耗') : '最近一轮（其它会话）') + ' · ' + esc(head.primaryTypeLabel || (head.free ? '免费轮' : '消耗')) + ' · ' + clock(head.recv) +
+      mainSub = (isCurrent ? (charged ? '最近计费轮消耗' : '最近一轮消耗（本会话暂无计费轮）') : '最近一轮消耗（其它会话）') + ' · ' + esc(head.primaryTypeLabel || (head.free ? '免费轮' : '消耗')) + ' · ' + clock(head.recv) +
         (head.modelNames && head.modelNames.length ? ' · ' + esc(head.modelNames.join('/')) : '') +
         (head.updates > 1 ? ' · 同消息 ' + head.updates + ' 次进度更新，已按 message_id 去重取最新' : '') +
         (newer ? '<br>其后最新一条为' + msgTxt(newer) + ' · ' + clock(newer.recv) : '');
@@ -1199,8 +1204,8 @@ function pkgChips(packages, free) {
       : '—';
     var pkgTxt = head ? pkgChips(head.packages, head.free) : '—';
     var otherTxt = (u.latest && u.latest.outsideCurrent)
-      ? (clock(u.latest.recv) + ' · ' + fmtPts(u.latest.total) + ' 点 · ' + esc(u.latest.primaryTypeLabel || '') + '（其它会话）')
-      : (u.available ? '当前会话即最近一轮' : '—');
+      ? (clock(u.latest.recv) + ' · ' + fmtPts(u.latest.total) + ' 点 · ' + esc(u.latest.primaryTypeLabel || '') + '（可能属于其它会话）')
+      : (u.available ? '当前会话即全部日志中最近一条' : '—');
     var diskTxt = cov.filesOnDisk
       ? (cov.filesOnDisk > (cov.fileCount || 0) ? '仅扫描最近 ' + esc(cov.fileCount || 0) + ' 个（上限 ' + esc(cov.maxFiles || cov.fileCount || 0) + '）' : '本机共有 ' + esc(cov.filesOnDisk) + ' 个前端日志，已全部覆盖')
       : '';
@@ -1210,7 +1215,7 @@ function pkgChips(packages, free) {
     var mult = q.priceMultiplier;
     var multTxt = mult != null ? mult + 'x' : '—';
     var estScope = q.tokensEst > 0
-      ? '可见内容 ' + fmtTokens(q.tokensEst) + ' tokens × 倍率 ' + multTxt + ' = ≈' + fmtTokens(q.weightedEst) + ' 标准额度单位'
+      ? '可见内容 ' + fmtTokens(q.tokensEst) + ' tokens × 倍率 ' + multTxt + ' = ≈' + fmtTokens(q.weightedEst) + ' 估算额度点（仅本地换算，非真实点数）'
       : '等待上下文轨迹估算';
     var lastSent = q.lastSent || null;
     var lastSentTxt = lastSent
@@ -1221,17 +1226,17 @@ function pkgChips(packages, free) {
         '<span class="badge cyan">实读 · 豆包前端日志</span>' + typeBadge + '</div>' +
         '<button class="ghost-btn small" type="button" data-action="handoff">复制进度摘要</button></div>' +
       '<div class="usage-main"><div><div class="usage-num-wrap">' + mainNum + '</div><div class="meta">' + mainSub + '</div></div>' +
-        '<div class="quota-side"><span class="badge ' + (bal.available ? 'good' : 'muted') + '">' + esc(bal.label || '真实余额 · 本地未缓存') + '</span></div></div>' +
+        '<div class="quota-side"><span class="badge ' + (bal.available ? 'good' : 'muted') + '">' + esc(bal.label || '真实余额 · 本地不可读（日志不含余额）') + '</span></div></div>' +
       '<div class="usage-grid">' +
         '<div class="usage-cell"><div class="uk">本会话累计</div><div class="uv">' + curTotal + ' <span class="vsub" style="font-size:12px;color:var(--muted);font-weight:500">点</span></div><div class="us">' + esc(curSub) + '</div><div class="pkg-row">' + (types.length ? types.map(function (t) { return '<span class="pkg-chip ' + esc(t.type || '') + '">' + esc(t.label || T[t.type] || t.type) + ' ' + fmtPts(t.amount) + ' 点 · ' + (t.count || 0) + ' 轮</span>'; }).join('') : '<span class="pkg-chip">暂无</span>') + '</div></div>' +
         '<div class="usage-cell"><div class="uk">' + (charged ? '最近计费轮消耗构成' : '最近一轮消耗构成') + '</div><div class="uv" style="font-size:15px">' + (head ? (head.free ? '0 点 · 免费' : fmtPts(head.total) + ' 点') : '—') + '</div><div class="pkg-row">' + pkgTxt + '</div><div class="us" style="margin-top:5px">' + esc(latestTxt) + (newer ? '<span style="display:block;margin-top:5px">其后最新一条：' + newerTxt + ' · ' + clock(newer.recv) + '</span>' : '') + '</div></div>' +
         '<div class="usage-cell"><div class="uk">日志覆盖</div><div class="uv" style="font-size:15px">' + esc(cov.fileCount || 0) + ' 个文件 · ' + fmtNum(cov.messageCount || 0) + ' 条消息</div><div class="us">' + covTxt + '</div></div>' +
       '</div>' +
       '<div class="rows">' +
-        row(charged ? '本轮真实消耗（最近计费轮）' : '本轮消息消耗', pkgTxt) +
+        row(charged ? '最近计费轮消耗' : '最近一轮消息消耗（本会话暂无计费轮）', pkgTxt) +
         (newer ? row('其后最新消息', newerTxt + ' · ' + clock(newer.recv)) : '') +
-        row('全日志最近一轮', esc(otherTxt)) +
-        row('真实余额', esc((bal.label || '真实余额 · 本地未缓存')) + (bal.note ? ' · ' + esc(bal.note) : '')) +
+        row('全部日志中最近一条（可能属于其它会话）', esc(otherTxt)) +
+        row('真实余额', esc((bal.label || '真实余额 · 本地不可读（日志不含余额）')) + (bal.note ? ' · ' + esc(bal.note) : '')) +
       '</div>' +
       '<details class="aux-est" data-keep="quota-aux"><summary>本地估算辅助 · 模型倍率 × 可见 tokens <span class="tiny">非账单口径，不与上方真实消耗混用或相加</span></summary>' +
         '<div class="rows">' +
@@ -1378,7 +1383,7 @@ function doubaoBody(snap) {
         '<label class="switch"><input type="checkbox" data-pref="open" data-id="' + esc(c.id) + '"' + (open ? ' checked' : '') + (hidden ? ' disabled' : '') + '><span>展开</span></label></div></div>';
     }
     var html = '<div class="drawer-group"><div class="dg-title">分类开关 <span>所有大栏均可点击展开/收起；展开才读取，收起即停</span></div>' + state.cats.map(item).join('') + '</div>';
-    html += '<div class="drawer-group"><div class="dg-title">热缓存与自动保温</div><div class="note" style="margin:0">首卡「热缓存守卫」可调整<b>参考 TTL</b>（本地经验值，默认 180s，非豆包服务端 TTL）与提前预警秒数；状态为按参考 TTL 推算的模糊估算（热 / 温 / 可能将冷 / 可能已冷），仅作提前预警参考。自动保温在“可能将冷 / 可能已冷”时，<b>通过本机 shell 执行你填写的保温命令</b>（支持 <code>{project}</code>、<code>{remaining}</code> 占位符），并受冷却时间、每会话上限约束。安全边界：仅填写你信任的本机命令，不要粘贴来自网页、聊天或其他不可信来源的命令；不需要自动保温时保持关闭并清空命令。未配置命令时只告警。</div></div>';
+    html += '<div class="drawer-group"><div class="dg-title">热缓存与自动保温</div><div class="note" style="margin:0">首卡「热缓存守卫」可调整<b>参考 TTL</b>（本地经验值，默认 180s，非豆包官方缓存时长）与提前预警秒数；状态为按参考 TTL 推算的模糊估算（热 / 温 / 可能将冷 / 可能已冷），仅作提前预警参考。自动保温在“可能将冷 / 可能已冷”时，<b>通过本机 shell 执行你填写的保温命令</b>（支持 <code>{project}</code>、<code>{remaining}</code> 占位符），并受冷却时间、每会话上限约束。安全边界：仅填写你信任的本机命令，不要粘贴来自网页、聊天或其他不可信来源的命令；不需要自动保温时保持关闭并清空命令。未配置命令时只告警。</div></div>';
     body.innerHTML = html;
   }
 
@@ -1480,7 +1485,7 @@ function doubaoBody(snap) {
       var j = await r.json();
       if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
       if (state.snap && j.cacheWatch) state.snap.cacheWatch = j.cacheWatch;
-      toast('参考热窗已更新：TTL ' + j.cacheWatch.ttlSec + 's · 提前 ' + j.cacheWatch.warnBeforeSec + 's（本地经验值，非服务端 TTL）');
+      toast('参考热窗已更新：TTL ' + j.cacheWatch.ttlSec + 's · 提前 ' + j.cacheWatch.warnBeforeSec + 's（本地经验值，非豆包官方缓存时长）');
       render();
     } catch (err) {
       toast('更新参考热窗失败：' + err.message, true);

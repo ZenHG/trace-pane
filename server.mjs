@@ -936,10 +936,10 @@ function buildUsageSnapshot(cid, now = Date.now()) {
       messageCount: logScan.messages.size, eventUpdates: logScan.eventsSeen, scannedBytes: logScan.scannedBytes,
     },
     typeLabels: USAGE_TYPE_LABELS,
-    balance: { available: false, label: '真实余额 · 本地未缓存', note: '豆包前端日志只记录每轮消耗事件（commerce_usage_data_v1），不含账户余额字段；本机 subscription / discount 缓存库为空，/alice/commerce 余额与配额汇总接口只在日志里留下超时/请求记录、没有响应值落盘。请在豆包「额度管理 / 常用-用量」查看真实余额。' },
+    balance: { available: false, label: '真实余额 · 本地不可读（日志不含余额）', note: '豆包前端日志只记录每轮消耗事件（commerce_usage_data_v1），不含账户余额字段；本机 subscription / discount 缓存库为空，/alice/commerce 余额与配额汇总接口只在日志里留下超时/请求记录、没有响应值落盘。请在豆包「额度管理 / 常用-用量」查看真实余额。' },
     lastError: logScan.lastError,
     lastScanAt: now,
-    note: '实读豆包前端日志 agent_runtime_chat_cmd_delivery 中的 commerce_usage_data_v1：同一 message_id 的多次进度更新按最新值合并去重（忽略更早的乱序旧值），按 conv_id 归属会话并按消耗类型（活动赠送 / 体验套餐 / 每日免费创作额度 / 已减免 / 付费）拆分。「本轮真实消耗」取本会话最近一条计费轮；若其后还有免费/减免消息会单独标注。免费/减免轮记 0 点。只覆盖本机保留的前端日志文件（豆包按天滚动、旧文件由客户端自行清理；后端 saman_*.log 不含额度事件），不是账单接口。',
+    note: '实读豆包前端日志 agent_runtime_chat_cmd_delivery 中的 commerce_usage_data_v1：同一 message_id 的多次进度更新按最新值合并去重（忽略更早的乱序旧值），按 conv_id 归属会话并按消耗类型（活动赠送 / 体验套餐 / 每日免费创作额度 / 已减免 / 付费）拆分。「最近计费轮消耗」取本会话最近一条计费轮；若其后还有免费/减免消息会单独标注。免费/减免轮记 0 点。只覆盖本机保留的前端日志文件（豆包按天滚动、旧文件由客户端自行清理；后端 saman_*.log 不含额度事件），不是账单接口。',
   };
 }
 
@@ -1071,6 +1071,16 @@ function buildModelRouteSnapshot(modelSel, sample, now = Date.now()) {
   else if (selectedReady && sent) note = '当前选择与最近发送模型一致；本会话暂无可核对的计费模型字段';
   else if (selectedReady && billing.available) note = '当前选择与最近计费模型一致；本会话暂无发送采样记录';
   else note = '暂无可核对的发送/计费模型记录';
+  const missing = [];
+  if (!selectedReady) missing.push('当前选择');
+  if (!sent) missing.push('最近发送');
+  if (!billing.available) missing.push('最近计费');
+  const comparedCount = (selectedReady ? 1 : 0) + (sent ? 1 : 0) + (billing.available ? 1 : 0);
+  let label;
+  if (detected) label = '检测到模型路由/切换';
+  else if (missing.length === 0) label = '当前选择、最近发送、最近计费一致';
+  else if (comparedCount === 0) label = `暂无可核对项（缺少：${missing.join('、')}）`;
+  else label = `已核对项一致（缺少：${missing.join('、')}）`;
   const actualModel = detected ? {
     name: billingVsSelected && billing.available ? (billing.modelName || billing.modelKey || null) : (sent ? (sent.name || sent.key || null) : null),
     catalogKey: (windowSource === 'billing' || windowSource === 'sent') ? (effectiveCatalog && effectiveCatalog.key) || null : (billingVsSelected ? (billingCat && billingCat.key) || null : (sentCat && sentCat.key) || null),
@@ -1078,7 +1088,7 @@ function buildModelRouteSnapshot(modelSel, sample, now = Date.now()) {
     catalogFound: !!(effectiveCatalog || (billingVsSelected ? billingCat : sentCat)),
   } : null;
   return {
-    detected, severity: detected ? 'warn' : 'ok', label: detected ? '检测到模型路由/切换' : '模型链路一致',
+    detected, severity: detected ? 'warn' : 'ok', label: label, missing,
     sentVsSelected, billingVsSelected, billingVsSent,
     selected: { key: modelSel && modelSel.key || null, name: selCat && selCat.name || (modelSel && modelSel.label) || null, catalogKey: selCat && selCat.key || null, window: selCat && selCat.window || null, catalogFound: !!selCat },
     sent: sent ? { ...sent, catalogKey: sentCat && sentCat.key || null, window: sentCat && sentCat.window || null, catalogFound: !!sentCat } : null,
@@ -1197,7 +1207,7 @@ function buildQuotaSnapshot(modelSel, comp, effort) {
     lastSent: last ? { sentAt: last.sentAt, modelName: last.modelName, effortLevel: last.effortLevel, effortName: last.effortName || (effort && effort.name) || null, modeType: last.modeType } : null,
     realQuotaAvailable: false,
     source: 'doubao-local-estimate', sourceLabel: '模型菜单倍率 × 当前会话可见内容估算',
-    note: '辅助估算（非账单）：可见内容估算 tokens × 模型菜单倍率，仅作本地换算辅助；真实每轮消耗与分类型累计见「额度消耗」卡的日志实读（commerce_usage_data_v1），真实账户余额本地未缓存。',
+    note: '辅助估算（非账单）：可见内容估算 tokens × 模型菜单倍率，仅作本地换算辅助；真实每轮消耗与分类型累计见「额度消耗」卡的日志实读（commerce_usage_data_v1），真实余额本地不可读（日志不含余额）。',
   };
 }
 
@@ -1392,7 +1402,7 @@ function buildContextSnapshot(modelSel, now = Date.now(), route = null) {
     activeEvents: ctx.evToks.length - ctx.boundary, sessionEvents: ctx.evToks.length, boundaryIdx: ctx.boundary,
     boundaryResets: ctx.boundaryResets, lastResetAt: ctx.lastResetAt,
     source: 'doubao-trajectory-reconstruction', sourceLabel: '豆包轨迹本地重建估算',
-    note: `双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读（消息 ext.context_window_usage 不落盘也不写日志）；以下为本地重建估算（经验口径，非服务端数值）：逐条累加当前会话可见内容估算 tokens；累计超过窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（边界重置）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。${windowNote}；未命中模型时为窗口未知、不给百分比。边界重置为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话累计（非窗口用量）。重建值可能高于或低于豆包真实上下文，真实用量以豆包「上下文用量」为准。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。`,
+    note: `双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读（消息 ext.context_window_usage 不落盘也不写日志）；以下为本地重建估算（经验口径，非服务端数值）：逐条累加当前会话可见内容估算 tokens；累计超过窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（即「估算起点前移」，本地重建口径，不代表豆包真实压缩/截断）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。${windowNote}；未命中模型时为窗口未知、不给百分比。估算起点前移为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话可见内容累计（仅用于构成分析，不等于当前上下文窗口用量）。重建值可能高于或低于豆包真实上下文，真实用量以豆包「上下文用量」为准。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。`,
     readAt: now,
   };
 }
@@ -1733,7 +1743,7 @@ function buildDoubaoSnapshot() {
   return {
     ok: !!trajState.trackedPath,
     estimated: true,
-    note: '模型选择/思考强度/真实采样键/每轮额度消耗取自豆包本地数据与前端日志（实读）；当前上下文用量为双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读，本卡主数字为本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话构成、token/s、TTFT 与热缓存为本地估算；真实余额本地未缓存',
+    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读，本卡主数字为本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话构成、token/s、TTFT（发送到首段回复的本地估算）与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；真实余额本地不可读（日志不含余额）',
     model, effort, usage, context, realSample, quota: buildQuotaSnapshot(model, composition, effort),
     phase, phaseSince, statusText,
     lastEvent: ev, lastEventAt: ev?.t || null,
@@ -2287,7 +2297,7 @@ function buildCompositionSnapshot(now = Date.now()) {
     groups,
     tools: tools.slice(0, 16),
     toolCount: tools.length,
-    note: '整会话可见内容累计（本地估算，CJK ×0.9 + 其他非 ASCII ×0.6 + ASCII ÷3.8 ≈ tokens；图片仅按链接字符估算），不是当前上下文窗口用量——当前窗口用量见首卡「当前上下文用量」。不代表服务端 usage 或计费口径。',
+    note: '整会话可见内容累计（本地估算，CJK ×0.9 + 其他非 ASCII ×0.6 + ASCII ÷3.8 ≈ tokens；图片仅按链接字符估算），仅用于构成分析，不等于当前上下文窗口用量——当前窗口用量见首卡「当前上下文用量」。不代表服务端 usage 或计费口径。',
     readAt: now,
   };
 }
@@ -2329,42 +2339,42 @@ async function buildHandoff() {
         ? `≈ ≥${Math.round(ctx.windowTokens / 100) / 10}K/${Math.round(ctx.windowTokens / 1000)}K · 估算超窗（原始 ~${Math.round(ctx.rawUsedTokens)} tok，约 ${(ctx.rawPct * 100).toFixed(1)}% 窗口）`
         : `${Math.round(ctx.usedTokens / 100) / 10}K/${Math.round(ctx.windowTokens / 1000)}K${ctx.pct != null ? ` · ${(ctx.pct * 100).toFixed(1)}%` : ''}`)
       : `~${ctx.usedTokens} tok · 窗口未知`;
-    const ctxResetTxt = ctx.boundaryResets ? ` · 边界重置 ${ctx.boundaryResets} 次（本地重建口径，非豆包真实压缩/截断）` : '';
-    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话累计 ~${ctx.totalTokens} tok（非窗口） · 豆包「上下文用量」真值：本地不可读${ctx.windowSource && ctx.windowSource !== 'selected' ? ` · 窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
+    const ctxResetTxt = ctx.boundaryResets ? ` · 估算起点前移 ${ctx.boundaryResets} 次（本地重建口径，非豆包真实压缩/截断）` : '';
+    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话可见内容累计 ~${ctx.totalTokens} tok（仅用于构成分析，不等于当前上下文窗口用量） · 豆包「上下文用量」真值：本地不可读${ctx.windowSource && ctx.windowSource !== 'selected' ? ` · 窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
   }
   const usage = d.usage || {};
   if (usage.available) {
     const uc = usage.current || {};
     const latestFree = uc.latest && uc.latestCharged && uc.latest.messageId !== uc.latestCharged.messageId && uc.latest.recv >= uc.latestCharged.recv ? uc.latest : null;
     const head = uc.latestCharged || uc.latest;
-    if (head) lines.push(`- 本轮真实消耗（前端日志 commerce_usage_data_v1 实读，${uc.latestCharged ? '最近计费轮' : '最近一轮'}）：${head.free ? '免费/减免 0 点' : `${head.total ?? '—'} 点`}（${head.primaryTypeLabel}${head.updates > 1 ? ` · ${head.updates} 次更新合并` : ''}${head.modelNames?.length ? ` · ${head.modelNames.join('/')}` : ''}）`);
-    else lines.push('- 本轮真实消耗：当前会话暂无额度事件（新会话或日志尚未落盘）');
+    if (head) lines.push(`- ${uc.latestCharged ? '最近计费轮消耗' : '最近一轮消耗（本会话暂无计费轮）'}（前端日志 commerce_usage_data_v1 实读${uc.latestCharged ? '，最近计费轮' : ''}）：${head.free ? '免费/减免 0 点' : `${head.total ?? '—'} 点`}（${head.primaryTypeLabel}${head.updates > 1 ? ` · ${head.updates} 次更新合并` : ''}${head.modelNames?.length ? ` · ${head.modelNames.join('/')}` : ''}）`);
+    else lines.push('- 最近计费轮消耗：当前会话暂无额度事件（新会话或日志尚未落盘）');
     if (latestFree) lines.push(`- 其后最新一条消息为${latestFree.free ? '免费/减免 0 点' : `${latestFree.total ?? '未知'} 点`}（${latestFree.primaryTypeLabel}${latestFree.fullText ? ` · ${latestFree.fullText}` : ''}${latestFree.modelNames?.length ? ` · ${latestFree.modelNames.join('/')}` : ''}${latestFree.recv ? ` · ${new Date(latestFree.recv).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}）`);
     const split = (uc.types || []).map((t) => `${t.label} ${t.amount} 点`).join(' / ');
     lines.push(`- 本会话累计真实消耗（按消息去重）：${uc.total ?? 0} 点 · ${uc.messageCount} 条消息（计费 ${uc.chargedCount} / 免费或减免 ${uc.freeCount}）${split ? ` · 拆分：${split}` : ''}`);
-    if (usage.latest) lines.push(`- 全日志最近一轮：${usage.latest.free ? '免费/减免' : `${usage.latest.total ?? '—'} 点`}（${usage.latest.primaryTypeLabel}${usage.latest.fullText ? ` · ${usage.latest.fullText}` : ''}${usage.latest.outsideCurrent ? ' · 非当前会话' : ''}）`);
-    lines.push(`- 真实余额：${usage.balance?.label || '本地未缓存'}（日志不含余额字段，请以豆包「额度管理」为准）`);
+    if (usage.latest) lines.push(`- 全部日志中最近一条（可能属于其它会话）：${usage.latest.free ? '免费/减免' : `${usage.latest.total ?? '—'} 点`}（${usage.latest.primaryTypeLabel}${usage.latest.fullText ? ` · ${usage.latest.fullText}` : ''}${usage.latest.outsideCurrent ? ' · 非当前会话' : ''}）`);
+    lines.push(`- 真实余额：${usage.balance?.label || '真实余额 · 本地不可读（日志不含余额）'}（日志不含余额字段，请以豆包「额度管理」为准）`);
   } else {
-    lines.push('- 额度消耗（日志实读）：尚未在前端日志中读到 commerce_usage_data_v1 事件；真实余额本地未缓存');
+    lines.push('- 额度消耗（日志实读）：尚未在前端日志中读到 commerce_usage_data_v1 事件；真实余额本地不可读（日志不含余额）');
   }
   const rs = d.realSample || {};
   if (rs.available && rs.modelKey) {
-    lines.push(`- 真实模型采样（前端日志 before_message_sending 实读）：${rs.modelName || '—'} · 键 ${rs.modelKey}${rs.mismatch ? ` · ⚠ 菜单标称「${rs.declaredVersion} 更新」与实际采样键日期 ${rs.keyVersion} 不一致` : ''}${rs.fallbackToLatest ? ' · 回退最近一次发送（当前会话尚无发送记录）' : ''}`);
+    lines.push(`- 发送记录采样（前端日志 before_message_sending 实读）：${rs.modelName || '—'} · 键 ${rs.modelKey}${rs.mismatch ? ` · ⚠ 菜单标称「${rs.declaredVersion} 更新」与实际采样键日期 ${rs.keyVersion} 不一致` : ''}${rs.fallbackToLatest ? ' · 回退最近一次发送（当前会话尚无发送记录）' : ''} · 仅代表前端发送记录，不等同服务端实际推理模型`);
   }
   if (rs.route) {
-    lines.push(`- 模型链路（当前选择 / 最近发送 / 最近计费）：${rs.route.detected ? '⚠ 检测到模型路由/切换' : '一致'}${rs.route.note ? ` · ${rs.route.note}` : ''}${ctx.windowSource === 'billing' || ctx.windowSource === 'sent' ? ` · 上下文窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
+    lines.push(`- 模型链路（当前选择 / 最近发送 / 最近计费）：${rs.route.detected ? '⚠ ' + (rs.route.label || '检测到模型路由/切换') : (rs.route.label || '—')}${rs.route.note ? ` · ${rs.route.note}` : ''}${ctx.windowSource === 'billing' || ctx.windowSource === 'sent' ? ` · 上下文窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
   }
   const quota = d.quota || {};
   if (quota.priceMultiplier != null || quota.weightedEst != null) {
-    lines.push(`- 额度本地估算（辅助，非账单）：模型倍率 ${quota.priceMultiplier != null ? quota.priceMultiplier + 'x' : '—'} × 整会话可见内容 ~${quota.tokensEst ?? '—'} tok ≈ ${quota.weightedEst ?? '—'} 标准单位`);
+    lines.push(`- 额度本地估算（辅助，非账单）：模型倍率 ${quota.priceMultiplier != null ? quota.priceMultiplier + 'x' : '—'} × 整会话可见内容 ~${quota.tokensEst ?? '—'} tok ≈ ${quota.weightedEst ?? '—'} 估算额度点（仅本地换算，非真实点数）`);
   }
   const comp = d.composition || {};
-  if (comp.top) lines.push(`- 上下文构成（整会话可见内容累计估算，非当前窗口）：${comp.top.label}占比最高 ${Math.round(comp.top.pct * 100)}% · 整会话累计 ~${comp.totalTokens} tok`);
+  if (comp.top) lines.push(`- 上下文构成（整会话可见内容累计，仅用于构成分析，不等于当前上下文窗口用量）：${comp.top.label}占比最高 ${Math.round(comp.top.pct * 100)}% · 整会话累计 ~${comp.totalTokens} tok`);
   const catalog = buildDoubaoModelsSnapshot(d.model);
   const fr = catalog.meta.freshness || {};
   lines.push(`- 豆包模型目录：${catalog.meta.modelCount} 个模型 / ${catalog.meta.modeCount} 个对话模式 · 来源 ${fr.sourceLabel || catalog.meta.sourceLabel || '—'} · ${fr.stale ? 'stale（刷新失败，保留上次有效目录）' : '有效'} · 最近刷新 ${fr.refreshedAt ? new Date(fr.refreshedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'} · 签名 ${fr.sourceSig || '—'}`);
-  lines.push(`- 豆包会话：${d.statusText || '—'} · 估算累计 ${totals.assistantSteps || 0} 步 / ~${totals.tokensEst || 0} tok · 最近步 ${d.lastStep?.tps ?? '—'} tok/s · TTFT ${d.lastTTFT ?? '—'} ms`);
-  lines.push(`- 热缓存（本地估算，参考 TTL 可调、非服务端 TTL）：${cw.label}${cw.remainingSec != null ? ` · 参考余量约 ${Math.round(cw.remainingSec)}s / ${cw.ttlSec}s` : ''} · 自动保温 ${cw.autoKeepWarm ? (cw.configured ? '已开启' : '已开启但未配置命令') : '关闭'}`);
+  lines.push(`- 豆包会话：${d.statusText || '—'} · 估算累计 ${totals.assistantSteps || 0} 步 / ~${totals.tokensEst || 0} tok · 最近步 ${d.lastStep?.tps ?? '—'} tok/s · TTFT（发送到首段回复的本地估算） ${d.lastTTFT ?? '—'} ms`);
+  lines.push(`- 热缓存（本地估算，参考 TTL 可调、本地经验值、非豆包官方缓存时长）：${cw.label}${cw.remainingSec != null ? ` · 参考余量约 ${Math.round(cw.remainingSec)}s / ${cw.ttlSec}s` : ''} · 自动保温 ${cw.autoKeepWarm ? (cw.configured ? '已开启' : '已开启但未配置命令') : '关闭'}`);
   if (taskList.length) {
     lines.push(`- 推送任务：${taskList.map((t) => `${t.task} ${t.progress ?? 0}% ${t.status}${t.stage ? `（${t.stage}）` : ''}`).join('；')}`);
   } else {
@@ -2563,7 +2573,7 @@ function buildCacheWatchSnapshot(now = Date.now(), phaseOverride) {
     warming: cacheWatchState.warming,
     command: cacheWatchCfg.command,
     lastActivityAt: ev?.t || null,
-    note: '本地估算：参考 TTL 为本地可调经验值（非豆包服务端 TTL），热度按最近一次模型活动时间与参考热窗模糊推算（热/温/可能将冷/可能已冷），真实提示缓存时长可能随模型、负载与后端策略变化，仅作提前预警参考；自动保温在“可能将冷/可能已冷”时调用 cacheWatch.command（支持 {project} / {remaining} 占位符，{remaining} 为按参考 TTL 推算的秒数），新用户消息会重置次数',
+    note: '本地估算：参考 TTL 为本地可调经验值（非豆包官方缓存时长），热度按最近一次模型活动时间与参考热窗模糊推算（热/温/可能将冷/可能已冷），真实提示缓存时长可能随模型、负载与后端策略变化，仅作提前预警参考；自动保温在“可能将冷/可能已冷”时调用 cacheWatch.command（支持 {project} / {remaining} 占位符，{remaining} 为按参考 TTL 推算的秒数），新用户消息会重置次数',
   };
 }
 
