@@ -403,7 +403,8 @@ button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visi
 <script>
 (function () {
   'use strict';
-  var PREF_KEY = 'doubaoMonitor.prefs.v6';
+  var PREF_KEY = 'traceLens.prefs.v1';
+  var LEGACY_PREF_KEY = 'doubaoMonitor.prefs.v6';
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var KIND_LABELS = { build: '构建', test: '测试', check: '检查', blender: 'Blender', compile: '编译', other: '任务', dev: '开发' };
@@ -522,7 +523,13 @@ button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visi
     return html;
   }
 
-  function loadPrefs() { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function loadPrefs() {
+    try {
+      var raw = localStorage.getItem(PREF_KEY);
+      if (raw == null) raw = localStorage.getItem(LEGACY_PREF_KEY);
+      return JSON.parse(raw || '{}') || {};
+    } catch (e) { return {}; }
+  }
   function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify({ open: Array.from(state.open), hidden: Array.from(state.hidden), rateMs: state.rateMs })); } catch (e) {} }
 
   function applyInitialOpen() {
@@ -1301,14 +1308,54 @@ function pkgChips(packages, free) {
       '<section class="card" style="margin-top:14px"><div class="card-head"><span class="card-title">最近动态</span><span class="badge">' + events.length + ' 条</span></div><div class="feed">' + feedInner + '</div></section>';
   }
 
-function doubaoBody(snap) {
+function doubaoBodyParts(snap) {
     var d = snap.doubao || {};
-    var html = doubaoHero(d, snap.cacheWatch);
-    html += compositionCard(d.composition);
-    html += trendCard(d);
-    html += usageCard(d.usage, d.quota);
-    html += cacheCard(snap.cacheWatch);
-    return html;
+    var parts = [doubaoHero(d, snap.cacheWatch), compositionCard(d.composition), trendCard(d), usageCard(d.usage, d.quota)];
+    var cwHtml = cacheCard(snap.cacheWatch);
+    if (cwHtml) parts.push(cwHtml);
+    return parts;
+  }
+  function doubaoBody(snap) { return doubaoBodyParts(snap).join(''); }
+  function keepOpenStates(root) {
+    var keep = {};
+    $$('details[data-keep]', root).forEach(function (d) { keep[d.getAttribute('data-keep')] = d.open; });
+    return keep;
+  }
+  function restoreOpenStates(root, keep) {
+    $$('details[data-keep]', root).forEach(function (d) {
+      var k = d.getAttribute('data-keep');
+      if (k in keep) d.open = keep[k];
+    });
+  }
+  // Card-level DOM diff for the doubao category: static cards (composition / usage / trend) keep their
+  // existing DOM nodes across ticks instead of being reparsed by innerHTML every second.
+  function patchDoubaoInner(inner, snap) {
+    var parts = doubaoBodyParts(snap);
+    var prev = inner._parts;
+    if (!prev || prev.length !== parts.length || inner.children.length !== parts.length) {
+      inner.innerHTML = parts.join('');
+      inner._parts = parts;
+      return;
+    }
+    for (var i = 0; i < parts.length; i++) {
+      if (prev[i] === parts[i]) continue;
+      var oldEl = inner.children[i];
+      var keep = keepOpenStates(oldEl);
+      var tpl = document.createElement('template');
+      tpl.innerHTML = parts[i];
+      var newEl = tpl.content.firstElementChild;
+      if (!newEl) continue;
+      restoreOpenStates(newEl, keep);
+      inner.replaceChild(newEl, oldEl);
+    }
+    inner._parts = parts;
+  }
+  function patchHtmlInner(inner, html) {
+    if (inner._html === html) return;
+    var keep = keepOpenStates(inner);
+    inner.innerHTML = html;
+    restoreOpenStates(inner, keep);
+    inner._html = html;
   }
 
     function bodyFor(id, snap) {
@@ -1336,11 +1383,17 @@ function doubaoBody(snap) {
 
   function render() {
     var snap = state.snap; if (!snap) return;
-    $('#verTag').textContent = 'V' + String(snap.server.version || '0.1');
-    $('#hostLine').textContent = snap.system
+    var verEl = $('#verTag');
+    var verTxt = 'V' + String(snap.server.version || '0.1');
+    if (verEl.textContent !== verTxt) verEl.textContent = verTxt;
+    var hostEl = $('#hostLine');
+    var hostTxt = snap.system
       ? (snap.system.host + ' · ' + snap.system.platform + ' · PID ' + snap.server.pid)
       : ('适配豆包桌面端（非官方）· 本地只读 · PID ' + snap.server.pid + ' · 工程/模型/硬件按需采样（默认关闭）');
-    $('#foot').innerHTML = '<span>' + esc(location.host) + ' · 本机回环只读</span><span>更新于 ' + clock(snap.ts) + ' · V' + esc(snap.server.version) + ' · 运行 ' + fmtUptime(snap.server.uptimeSec) + '</span><span style="font-family:inherit;flex-basis:100%">非官方独立工具 · 适配豆包桌面端 · 与字节跳动 / 豆包无关联、未获官方授权或认可</span>';
+    if (hostEl.textContent !== hostTxt) hostEl.textContent = hostTxt;
+    var footEl = $('#foot');
+    var footHtml = '<span>' + esc(location.host) + ' · 本机回环只读</span><span>更新于 ' + clock(snap.ts) + ' · V' + esc(snap.server.version) + ' · 运行 ' + fmtUptime(snap.server.uptimeSec) + '</span><span style="font-family:inherit;flex-basis:100%">非官方独立工具 · 适配豆包桌面端 · 与字节跳动 / 豆包无关联、未获官方授权或认可</span>';
+    if (footEl._footHtml !== footHtml) { footEl.innerHTML = footHtml; footEl._footHtml = footHtml; }
     state.cats.forEach(function (c) {
       var el = document.getElementById('cat-' + c.id); if (!el) return;
       var visible = !state.hidden.has(c.id);
@@ -1350,25 +1403,28 @@ function doubaoBody(snap) {
       el.classList.toggle('lazy', !!c.lazy);
       var head = el.querySelector('.cat-head');
       head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-      el.querySelector('.cat-summary').innerHTML = summaryHtml(c, snap);
+      var sumEl = el.querySelector('.cat-summary');
+      var sumHtml = summaryHtml(c, snap);
+      if (sumEl._sumHtml !== sumHtml) { sumEl.innerHTML = sumHtml; sumEl._sumHtml = sumHtml; }
       if (isOpen) {
         var inner = el.querySelector('.cat-inner');
         var active = document.activeElement;
-        // Keep the rendered form intact while the user is typing or interacting with any control inside this category.
-        var editing = active && el.contains(active) && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
+        // Keep the rendered form intact while the user is typing or interacting with a text control inside this category.
+        var activeTag = active ? active.tagName : '';
+        var activeType = active && active.type ? String(active.type).toLowerCase() : '';
+        var editing = !!active && el.contains(active) && (/^(TEXTAREA|SELECT)$/.test(activeTag) || active.isContentEditable || (activeTag === 'INPUT' && !/^(checkbox|radio|button|submit|reset|file)$/.test(activeType)));
         if (!editing) {
-          var keepOpen = {};
-          $$('details[data-keep]', inner).forEach(function (d) { keepOpen[d.getAttribute('data-keep')] = d.open; });
-          inner.innerHTML = bodyFor(c.id, snap);
-          $$('details[data-keep]', inner).forEach(function (d) {
-            var k = d.getAttribute('data-keep');
-            if (k in keepOpen) d.open = keepOpen[k];
-          });
+          if (c.id === 'doubao') patchDoubaoInner(inner, snap);
+          else patchHtmlInner(inner, bodyFor(c.id, snap));
         }
       } else {
         // Collapsed: release rendered DOM and let polling stop for lazy categories.
         var closedInner = el.querySelector('.cat-inner');
-        if (closedInner && closedInner.innerHTML) closedInner.innerHTML = '';
+        if (closedInner && (closedInner.innerHTML || closedInner._html || closedInner._parts)) {
+          closedInner.innerHTML = '';
+          closedInner._html = null;
+          closedInner._parts = null;
+        }
       }
     });
   }

@@ -53,7 +53,7 @@ node "$mon\selftest.mjs"
 
 - `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`；若已有本工具实例则输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`。默认端口 47831 被占用时默认快速失败并写 `logs\server.err.log`；在 `config.json` 设 `portAutoIncrement: true`（或 `TRACE_LENS_PORT_AUTO=1`）可让 `server.mjs` 有界顺延并写 `run\server.port`，`launch.ps1` / `report.mjs` 会自动发现实际端口。可选手动设置 `TRACE_LENS_PORT` 覆盖端口；自动探测 node（可用 `NODE_EXE` 覆盖）。
 - 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`。
-- `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击；隔离目录全部在系统临时目录 `trace-lens-*` 并在 `finally` 删除。
+- `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击（含 `index.html` 热重载、`fs.watch` 目录失效、按卡 DOM 复用与偏好键迁移）；隔离目录全部在系统临时目录 `trace-lens-*` 并在 `finally` 删除。CI 仅运行离线 `check`/`hygiene`，自检需在本机 Windows 环境执行。
 
 ## 四个分类（全部可点击开合）
 
@@ -72,6 +72,7 @@ node "$mon\selftest.mjs"
 - **自动保温**：默认关闭；开启后会在本机 shell 执行用户填写的命令（15s 超时、带冷却/上限）。不是沙箱，只填信任的命令；商店/公开上架版建议不启用。
 - **模型目录**：纯 Node 只读解析豆包启动器 IndexedDB；签名 + TTL 保鲜，失败保留上次有效目录并标 stale，从未成功才退回内置基线。
 - **隐私**：默认快照、`/api/health`、摘要与目录来源不输出本机用户名、Profile 目录、仓库绝对路径；按需工程栏进程命令行统一脱敏为 `…\文件名`。
+- **本地缓存与偏好（不改变口径）**：Local Storage 与前端日志目录清单由 `fs.watch` 事件失效并在最坏 2 秒兜底重扫，文件内容按 `size:mtime` 与偏移增量读取；`index.html` raw/gzip 按 stat 缓存且修改后刷新即生效；浏览器偏好新键 `traceLens.prefs.v1`（只读兼容旧键 `doubaoMonitor.prefs.v6`）；豆包栏按卡 diff 渲染，仅替换变化的卡片。上下文真值仍是本地不可读，主数字仍是带 `≈` 的本地重建估算，不是服务端数值。
 
 ## HTTP 接口速查
 

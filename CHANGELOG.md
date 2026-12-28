@@ -56,6 +56,22 @@
   - 余额与额度语义统一：真实余额显示「真实余额 · 本地不可读（日志不含余额）」，额度未扫到日志显示「暂无额度日志」；本地估算统一为「估算额度点（仅本地换算，非真实点数）」；消耗卡列「全部日志中最近一条（可能属于其它会话）」。
   - 整会话构成明确「整会话可见内容累计，仅用于构成分析，不等于当前上下文窗口用量」；TTFT 注明发送到首段回复的本地估算；参考 TTL 注明本地经验值、非豆包官方缓存时长。
 
+### 代码效能与热路径优化（保持采集/计算/口径语义不变）
+
+- 先测量再优化：在临时隔离副本上用 keep-alive 本机回环与 CPU profile 测得每请求 `readdir/stat`（模型选择目录 + 前端日志目录）与首页每次读取/压缩是主要开销；优化后同机对比 `/api/snapshot` 中位 2.89ms → 0.59ms（identity）、2.95ms → 0.76ms（gzip），`/` gzip 2.42ms → 0.64ms；200 次快照 + 30 次首页的非空闲 CPU 采样约 947ms → 484ms（短窗口实测，仅作前后对比）。
+- 目录清单事件缓存：Local Storage 模型选择与前端日志文件清单改为 `fs.watch` 事件失效 + 2 秒 TTL 兜底重扫（`cachedDirListing`）；文件内容仍按 `size:mtime` / 日志偏移增量读取，未变文件不重读；watcher 不可用或漏事件时最坏 2 秒内恢复重扫；隔离夹具实测追加日志与切换模型下次轮询即生效（约 0.2–0.3s）。
+- `index.html` raw + gzip 缓存：按 `stat(mtimeMs,size)` 键控，未变时仅一次 stat；编辑 `index.html` 后下一次刷新仍立即生效、无需重启，`Cache-Control: no-store` / `Vary: Accept-Encoding` / 安全响应头保持。
+- 模型目录查询改用 `Map` 索引（`catalogModelIndex` / `catalogModeIndex`），目录替换时同步重建；快照 JSON 仍逐请求 gzip level 4（实测 level 1 仅省约 0.05ms 但体积大约 6%，未改）。
+- 前端豆包栏改为按卡 diff（`patchDoubaoInner`）：上下文构成 / 吞吐与首字 / 额度消耗 / 热缓存守卫 / 首卡分别比较 HTML，仅替换变化卡，未变化卡保留原 DOM 节点与折叠状态；分类摘要、页脚与页头同值不重写；其他栏也按整栏 HTML 相同则跳过。输入焦点保护收窄为文本类 `input` / `textarea` / `select` / `contenteditable`，复选框点击后不再冻结整栏刷新。
+- 轨迹轮询实测约 17 个已知轨迹文件、单次 stat 成本约 0.1ms 量级，保持 500ms stat + 6s 粘滞窗口不引入递归 watch；模型目录内容缓存、上下文重建/估算起点前移、模型链路判断与额度计算逻辑均未改动。
+
+### 开源治理与命名补全（本轮）
+
+- 浏览器偏好键统一为 `traceLens.prefs.v1`：`loadPrefs` 优先读新键，缺失时只读回退旧键 `doubaoMonitor.prefs.v6`（不删除旧值），保存只写新键；README / README.en / SKILL 与自检同步，并新增旧键迁移实测。
+- 新增 GitHub 开源治理模板：`.github/ISSUE_TEMPLATE/bug_report.yml`、`feature_request.yml`、`config.yml`（允许空白 Issue，不预填假 URL）与 `.github/pull_request_template.md`（检查清单含 check/hygiene/selftest、V0.1 版本约束、16 文件 ZIP、隐私与诚实口径）；`hygiene.mjs` 增补文件清单与模板/CI/占位署名/禁止编造 URL 检查。
+- `CONTRIBUTING.md` 新增「远程仓库（发布者待补充）」：`git remote` 当前为空，发布者创建远程仓库后自行添加、启用 Issues 与 Private vulnerability reporting，并替换 `LICENSE` 占位著作权人；`RELEASE_MANIFEST.md` 更新治理文件表、`LICENSE` 占位提示与残余事项 4/5；CI 明确仅跑离线 `check` + `hygiene`，`selftest.mjs` 需 Windows 本机环境不在 CI 运行。
+- 测试环境依赖修复：生产服务思考强度断言原硬编码 `level 1..5` / `isMax === level 7`，当前菜单档位为 3–7、实发最高档 7 时会误报；改为依据 `levels` 映射动态校验 `level/label/isMax/isDefault/defaultName`，隔离夹具继续严格覆盖固定档位。实时额度卡断言兼容「接口快照之后页面渲染之前恰好到达免费/0 点轮」的时序变化（接受同一结构的空会话或免费轮状态）。可选端口顺延自检为「空闲端口对探测 → 子进程绑定」之间的 TOCTOU 竞争增加最多 3 次重试（单次等待 6s），不再因外部抢占端口偶发失败。README 已知边界记录 `selftest.mjs` 的环境耦合与 fs.watch 2s 兜底限制；本轮实测 `node selftest.mjs` 158 passed / 0 failed，`npm run hygiene` 27 passed / 0 failed。
+
 ### 自检
 
 - 覆盖生产服务健康/安全/隐私回归、写入门禁、请求体上限、路径穿越、gzip、四分类懒加载、模型与日志实读、上下文双轨与超窗渲染、热缓存面板与预设点击、采样频率面板与后台暂停、模型目录解析与 stale 降级、真实子进程路径脱敏、`SKILL.md` 结构校验、交付文件洗净/隐私/长数字 ID/编辑器名守卫。

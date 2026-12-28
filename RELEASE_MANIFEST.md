@@ -19,7 +19,7 @@
 | `SKILL.md` | 自包含自定义技能入口（根目录、`name: trace-lens`、`description ≤ 300`、含非官方声明） |
 | `README.md` | 使用说明、快速打开、口径、接口、安全与隐私、已知边界、非官方声明 |
 | `CHANGELOG.md` | 版本变更记录（当前公开版 V0.1） |
-| `LICENSE` | MIT 许可证（署名 `trace-lens contributors`） |
+| `LICENSE` | MIT 许可证（版权主体为占位 `trace-lens contributors`，**公开分发前必须替换为真实著作权人**，见 `LICENSING.md`） |
 | `.gitignore` | 排除运行期状态、日志、临时文件、`dist/` |
 | `RELEASE_MANIFEST.md` | 本发布文件清单与发布决定 |
 
@@ -34,7 +34,11 @@
 | `package.json` | 零依赖脚本入口（`check` / `hygiene` / `hooks` / `start` / `test`）与 MIT 元数据；`dependencies` 为空 |
 | `hygiene.mjs` | 离线开源卫生门禁：文件清单、双语文档、SKILL 元数据、许可/安全/贡献文档、默认配置、忽略规则、禁用词/隐私/长数字 ID/密钥扫描 |
 | `.gitattributes` | 统一文本 LF 换行，二进制/压缩包按 binary 处理 |
-| `.github/workflows/ci.yml` | GitHub Actions：执行 `npm run check` 与 `npm run hygiene` |
+| `.github/workflows/ci.yml` | GitHub Actions：在 Ubuntu 上执行 `npm run check` 与 `npm run hygiene`（`selftest.mjs` 依赖本机 Windows + 豆包桌面端 + Chromium，不在 CI 中运行） |
+| `.github/ISSUE_TEMPLATE/bug_report.yml` | Bug 反馈模板（要求脱敏本机路径/账号信息，安全漏洞引导至 `SECURITY.md`） |
+| `.github/ISSUE_TEMPLATE/feature_request.yml` | 功能建议模板（零依赖、仅回环、不把估算写成真值等边界确认） |
+| `.github/ISSUE_TEMPLATE/config.yml` | Issue 模板配置（允许空白 Issue；远程仓库/私有报告链接待发布者创建后补充，不预填假 URL） |
+| `.github/pull_request_template.md` | PR 检查清单（check/hygiene/selftest、双语文档同步、V0.1 版本约束、16 文件 ZIP、隐私与诚实口径） |
 | `.githooks/pre-commit` | 可选本地提交前卫生门禁（`npm run hooks` 启用） |
 
 ## 应排除（不进入 Git / 压缩包）
@@ -64,6 +68,6 @@
 1. **发布路径**：本地开源工具 + 自包含自定义技能（中性名称 + 非官方声明）；公开商店上架需企业资质与 Remote MCP 等要求，暂不走商店提审。
 2. **版本号**：当前完全定稿为 **V0.1**；正式发布后的更新再递增版本号。
 3. **自动保温命令**：保留该功能但默认关闭，界面/文档有「本机 shell 执行、非沙箱」提示与同源/自定义头门禁；公开商店版本若制作，应移除或改为白名单模板。
-4. **`LICENSE` 版权主体**：当前为通用 `trace-lens contributors`；如需正式法律主体/作者署名，可在公开发布前替换。
-5. **公开仓库地址 / Issues**：尚未编造 URL，发布者创建远程仓库后补充到 README。
+4. **`LICENSE` 版权主体**：当前为通用占位 `trace-lens contributors`，不是真实著作权人；**公开分发前必须由发布者替换为真实姓名或组织**（同步更新 `LICENSING.md` 与版权行年份）。
+5. **公开仓库地址 / Issues**：尚未编造 URL；`git remote` 当前为空。发布者创建远程仓库后，按 `CONTRIBUTING.md` 的「远程仓库」小节添加 remote、启用 Issues 与 Private vulnerability reporting，再补充仓库地址到 README；`.github/ISSUE_TEMPLATE/config.yml` 当前不预填任何外部链接。
 6. **快速打开**：通过 `install-autostart.ps1` 让服务登录后常驻；豆包内使用右侧标签页（按会话恢复）或把本技能加入个人工作台作为固定入口。

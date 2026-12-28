@@ -16,6 +16,8 @@ const coreFiles = [
 const governanceFiles = [
   'README.en.md', 'SECURITY.md', 'LICENSING.md', 'CONTRIBUTING.md', 'package.json',
   'hygiene.mjs', '.gitattributes', '.github/workflows/ci.yml', '.githooks/pre-commit',
+  '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/feature_request.yml',
+  '.github/ISSUE_TEMPLATE/config.yml', '.github/pull_request_template.md',
 ];
 const skipDirs = new Set(['.git', 'dist', 'state', 'logs', 'run', 'node_modules']);
 const textExt = new Set(['.md', '.mjs', '.js', '.cjs', '.json', '.html', '.ps1', '.yml', '.yaml', '.txt', '.sh', '']);
@@ -136,7 +138,31 @@ const manifest = exists('RELEASE_MANIFEST.md') ? read('RELEASE_MANIFEST.md') : '
 check('CHANGELOG.md records V0.1 without introducing another public version',
   changelog.includes('V0.1') && !/\bV0\.[2-9]\b/.test(changelog));
 check('RELEASE_MANIFEST.md keeps the 16-file flat skill package and lists governance files',
-  manifest.includes('16 个交付文件') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs'));
+  manifest.includes('16 个交付文件') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs') &&
+  manifest.includes('pull_request_template.md') && manifest.includes('bug_report.yml'));
+
+// 8b. Repository governance workflow: CI, issue templates, PR template, license placeholder note
+const ciText = exists('.github/workflows/ci.yml') ? read('.github/workflows/ci.yml') : '';
+check('CI workflow runs offline check + hygiene gates (self-test stays host-specific and is not run in CI)',
+  /uses:\s*actions\/checkout@v4/.test(ciText) && /uses:\s*actions\/setup-node@v4/.test(ciText) &&
+  /run:\s*npm run check/.test(ciText) && /run:\s*npm run hygiene/.test(ciText) && !/selftest\.mjs/.test(ciText));
+const bugTpl = exists('.github/ISSUE_TEMPLATE/bug_report.yml') ? read('.github/ISSUE_TEMPLATE/bug_report.yml') : '';
+const featTpl = exists('.github/ISSUE_TEMPLATE/feature_request.yml') ? read('.github/ISSUE_TEMPLATE/feature_request.yml') : '';
+const issueCfg = exists('.github/ISSUE_TEMPLATE/config.yml') ? read('.github/ISSUE_TEMPLATE/config.yml') : '';
+const prTpl = exists('.github/pull_request_template.md') ? read('.github/pull_request_template.md') : '';
+check('Issue/PR templates exist and capture privacy, test, version, and estimate-honesty checks',
+  /name:\s*Bug report/.test(bugTpl) && /Privacy/.test(bugTpl) && /SECURITY\.md/.test(bugTpl) &&
+  /name:\s*Feature request/.test(featTpl) && /zero runtime npm dependencies/i.test(featTpl) &&
+  /blank_issues_enabled:\s*true/.test(issueCfg) && !/https?:\/\//.test(issueCfg) &&
+  /npm run check/.test(prTpl) && /npm run hygiene/.test(prTpl) && /selftest\.mjs/.test(prTpl) &&
+  /V0\.1/.test(prTpl) && /estimate|估算/i.test(prTpl) && /16 flat files/.test(prTpl));
+check('LICENSE placeholder attribution is explicitly flagged for replacement before public distribution',
+  /trace-lens contributors/.test(licenseText) && /placeholder/i.test(licensingText) && /占位/.test(manifest) &&
+  /must replace it before public distribution/i.test(licensingText));
+check('CONTRIBUTING and SECURITY describe remote/private reporting without fabricated URLs',
+  !/https?:\/\/(?:github\.com|gitlab\.com|gitee\.com)/i.test(contributingText + securityText) &&
+  /private vulnerability reporting|私有漏洞报告/i.test(contributingText + securityText) &&
+  /git remote|远程仓库/.test(contributingText));
 
 // 9. Scan all repository text files (excluding runtime/build dirs) for privacy/forbidden residue
 function exists(rel) { return fs.existsSync(path.join(ROOT, rel)); }

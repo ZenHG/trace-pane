@@ -512,27 +512,57 @@ function doubaoModelLabel(key) {
   return raw || null;
 }
 
+// Directory listings used on every snapshot (Local Storage folder, frontend log folder) are cached and
+// invalidated by fs.watch events; a TTL safety net re-lists the folder even if a watch event is missed
+// or fs.watch is unavailable. File contents are still read only when a file's size/mtime changed.
+const FS_INDEX_FALLBACK_MS = 2000;
+function cachedDirListing(state, dir, scanFn) {
+  if (state.dir !== dir) {
+    state.dir = dir; state.at = 0; state.dirty = true; state.value = null;
+    if (state.watcher) { try { state.watcher.close(); } catch {} state.watcher = null; }
+  }
+  const now = Date.now();
+  if (!state.watcher && dir) {
+    try {
+      const w = fs.watch(dir, { persistent: false }, () => { state.dirty = true; });
+      w.on('error', () => { state.dirty = true; try { w.close(); } catch {} state.watcher = null; });
+      state.watcher = w;
+    } catch { state.watcher = null; }
+  }
+  if (state.dirty || !state.value || now - state.at > FS_INDEX_FALLBACK_MS || (!state.watcher && now - state.at > 250)) {
+    state.value = scanFn();
+    state.at = now;
+    state.dirty = false;
+  }
+  return state.value;
+}
+
 // Doubao persists the selected model in Local Storage (`mode_select_value`). Read it directly, read-only.
 // Per-file cache keyed by name:size:mtime: unchanged files are never re-read, only a file whose
 // size/mtime changed is scanned again (the Local Storage folder can be several MB).
 const localModelCache = { sig: '', value: null };
 const localModelFileCache = new Map();
+const localModelListCache = { dir: null, at: 0, dirty: true, watcher: null, value: null };
+function listLocalModelFiles() {
+  return cachedDirListing(localModelListCache, LOCAL_STORAGE_DIR, () => {
+    try {
+      return fs.readdirSync(LOCAL_STORAGE_DIR)
+        .filter((name) => /\.(ldb|log)$/i.test(name))
+        .map((name) => {
+          try {
+            const p = path.join(LOCAL_STORAGE_DIR, name);
+            const st = fs.statSync(p);
+            return { name, path: p, size: st.size, mtimeMs: st.mtimeMs };
+          } catch { return null; }
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+    } catch { return []; }
+  });
+}
 function readDoubaoModelSelection() {
   const now = Date.now();
-  let files = [];
-  try {
-    files = fs.readdirSync(LOCAL_STORAGE_DIR)
-      .filter((name) => /\.(ldb|log)$/i.test(name))
-      .map((name) => {
-        try {
-          const p = path.join(LOCAL_STORAGE_DIR, name);
-          const st = fs.statSync(p);
-          return { name, path: p, size: st.size, mtimeMs: st.mtimeMs };
-        } catch { return null; }
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
-  } catch {}
+  const files = listLocalModelFiles();
   const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
   if (sig && sig === localModelCache.sig && localModelCache.value) return localModelCache.value;
 
@@ -771,22 +801,25 @@ function handleLogLine(line) {
   }
 }
 
+const frontendLogListCache = { dir: null, at: 0, dirty: true, watcher: null, value: null };
 function listFrontendLogFiles() {
   if (!FRONTEND_LOG_DIR) return { files: [], total: 0 };
-  try {
-    const names = fs.readdirSync(FRONTEND_LOG_DIR).filter((name) => /^saman_frontend_.*\.log$/i.test(name));
-    const all = names
-      .map((name) => {
-        try {
-          const p = path.join(FRONTEND_LOG_DIR, name);
-          const st = fs.statSync(p);
-          return st.size > 0 ? { name, path: p, size: st.size, mtimeMs: st.mtimeMs } : null;
-        } catch { return null; }
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.name.localeCompare(b.name) || a.mtimeMs - b.mtimeMs);
-    return { files: all.slice(-LOG_SCAN_MAX_FILES), total: names.length };
-  } catch { return { files: [], total: 0 }; }
+  return cachedDirListing(frontendLogListCache, FRONTEND_LOG_DIR, () => {
+    try {
+      const names = fs.readdirSync(FRONTEND_LOG_DIR).filter((name) => /^saman_frontend_.*\.log$/i.test(name));
+      const all = names
+        .map((name) => {
+          try {
+            const p = path.join(FRONTEND_LOG_DIR, name);
+            const st = fs.statSync(p);
+            return st.size > 0 ? { name, path: p, size: st.size, mtimeMs: st.mtimeMs } : null;
+          } catch { return null; }
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.name.localeCompare(b.name) || a.mtimeMs - b.mtimeMs);
+      return { files: all.slice(-LOG_SCAN_MAX_FILES), total: names.length };
+    } catch { return { files: [], total: 0 }; }
+  });
 }
 
 function resetLogScanData(keepNames) {
@@ -1830,17 +1863,28 @@ const catalogState = {
   sourceLabel: '', refreshedAt: null, lastCheckAt: 0, lastAttemptAt: null, lastError: null,
   parseNote: '', stale: false, refreshCount: 0, lastDurationMs: null, refreshing: false, refreshPromise: null,
 };
+let catalogModelIndex = new Map();
+let catalogModeIndex = new Map();
+function setActiveCatalog(cat) {
+  catalogState.catalog = cat;
+  catalogModelIndex = new Map();
+  catalogModeIndex = new Map();
+  if (cat) {
+    for (const m of cat.models || []) if (m && m.key) catalogModelIndex.set(String(m.key), m);
+    for (const m of cat.modes || []) if (m && m.key) catalogModeIndex.set(String(m.key), m);
+  }
+}
 // Bump when the menu parser / validation changes: old cached catalogs are re-parsed once on next check.
 const CATALOG_PARSER_VERSION = 2;
 (function initCatalogState() {
   const bundled = readBundledCatalog();
-  catalogState.catalog = bundled;
+  setActiveCatalog(bundled);
   catalogState.sourceLabel = bundled.meta.sourceLabel || '内置模型目录基线';
   catalogState.sourceDetail = bundled.meta.sourceDetail || 'models.json';
   try {
     const saved = JSON.parse(fs.readFileSync(CATALOG_STATE_PATH, 'utf8'));
     if (saved && saved.parserVersion === CATALOG_PARSER_VERSION && saved.catalog && Array.isArray(saved.catalog.models) && saved.catalog.models.length) {
-      catalogState.catalog = normalizeCatalog(saved.catalog);
+      setActiveCatalog(normalizeCatalog(saved.catalog));
       catalogState.sourceKind = 'cache';
       catalogState.sourceSig = saved.sourceSig || null;
       catalogState.sourceSigShort = saved.sourceSigShort || (saved.sourceSig ? hashShort(saved.sourceSig) : null);
@@ -2155,7 +2199,7 @@ function refreshCatalog({ reason = 'manual', forceReparse = false } = {}) {
       built.meta.sourceLabel = CATALOG_FIXTURE_FILE ? '豆包模型目录夹具（测试源）' : '豆包本地模型选择菜单（IndexedDB 实时解析）';
       built.meta.sourceDetail = sigInfo.detail;
       const now = Date.now();
-      catalogState.catalog = built;
+      setActiveCatalog(built);
       catalogState.sourceKind = 'live';
       catalogState.sourceSig = sigInfo.sig;
       catalogState.sourceSigShort = sigInfo.short;
@@ -2210,7 +2254,10 @@ function readModelCatalog() {
 function findCatalogModel(key) {
   const raw = String(key || '').trim();
   if (!raw) return null;
-  const cat = catalogState.catalog || readBundledCatalog();
+  const hit = catalogModelIndex.get(raw) || catalogModeIndex.get(raw);
+  if (hit) return hit;
+  if (catalogState.catalog) return null;
+  const cat = readBundledCatalog();
   return cat.models.find((m) => m.key === raw) || cat.modes.find((m) => m.key === raw) || null;
 }
 
@@ -2648,6 +2695,21 @@ async function getSnapshot(moduleSet = new Set()) {
 
 // ---------------------------------------------------------------- HTTP
 const indexHtmlPath = path.join(__dirname, 'index.html');
+// index.html is edited during development and picked up on the next browser refresh without a restart:
+// key the raw + gzip cache on stat(mtimeMs,size) so an unchanged file costs one stat instead of a
+// 120 KB read + gzip on every page load.
+const indexHtmlCache = { key: '', buf: null, gz: null };
+function loadIndexHtml() {
+  const st = fs.statSync(indexHtmlPath);
+  const key = `${st.mtimeMs}:${st.size}`;
+  if (indexHtmlCache.key !== key) {
+    const buf = fs.readFileSync(indexHtmlPath);
+    indexHtmlCache.key = key;
+    indexHtmlCache.buf = buf;
+    indexHtmlCache.gz = null;
+  }
+  return indexHtmlCache;
+}
 // JSON API payloads are ~16 KB and polled repeatedly by every open tab: gzip shrinks them ~4x.
 // Only bodies >= 1 KB are compressed and only when the client accepts gzip.
 const SECURITY_HEADERS = {
@@ -2657,15 +2719,38 @@ const SECURITY_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
 };
+function encodedHeaders(contentType) {
+  return { ...SECURITY_HEADERS, 'Content-Type': contentType, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding' };
+}
 function sendEncoded(req, res, code, contentType, body) {
   const ae = String((req && req.headers && req.headers['accept-encoding']) || '');
-  const headers = { ...SECURITY_HEADERS, 'Content-Type': contentType, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding' };
+  const headers = encodedHeaders(contentType);
   let out = body;
   if (body.length >= 1024 && /\bgzip\b/i.test(ae)) {
     try { out = zlib.gzipSync(body, { level: 4 }); headers['Content-Encoding'] = 'gzip'; } catch {}
   }
   headers['Content-Length'] = out.length;
   res.writeHead(code, headers);
+  res.end(out);
+}
+function sendIndexHtml(req, res) {
+  let entry;
+  try { entry = loadIndexHtml(); } catch {
+    sendJson(res, 500, { ok: false, error: 'index.html missing' });
+    return;
+  }
+  const ae = String((req && req.headers && req.headers['accept-encoding']) || '');
+  const headers = encodedHeaders('text/html; charset=utf-8');
+  let out = entry.buf;
+  if (entry.buf.length >= 1024 && /\bgzip\b/i.test(ae)) {
+    try {
+      if (!entry.gz) entry.gz = zlib.gzipSync(entry.buf, { level: 4 });
+      out = entry.gz;
+      headers['Content-Encoding'] = 'gzip';
+    } catch {}
+  }
+  headers['Content-Length'] = out.length;
+  res.writeHead(200, headers);
   res.end(out);
 }
 function sendJson(res, code, obj) {
@@ -2743,12 +2828,7 @@ const server = http.createServer(async (req, res) => {
     if (gate) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
     const u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
-      let html = '';
-      try { html = fs.readFileSync(indexHtmlPath); } catch {
-        sendJson(res, 500, { ok: false, error: 'index.html missing' });
-        return;
-      }
-      sendEncoded(req, res, 200, 'text/html; charset=utf-8', html);
+      sendIndexHtml(req, res);
       return;
     }
     if (req.method === 'GET' && u.pathname === '/api/health') {

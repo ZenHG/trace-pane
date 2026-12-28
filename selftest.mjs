@@ -248,12 +248,16 @@ check('模型链路对照：当前选择 / 最近发送 / 最近计费按数据�
 section('思考强度（实读）· 真实额度消耗（前端日志实读）· 本地估算辅助');
 const ef = snap.doubao?.effort || {};
 const effScopeOk = (ef.lastSent?.conversationId && ef.lastSent.conversationId.length > 0) || ef.fallbackToLatest === true;
-check('思考强度实读：取前端日志最近一次完整发送，档位映射自洽（非残缺事件档位 0；隔离夹具严格覆盖最高档 7）',
-  ef.available === true && Number.isInteger(ef.level) && ef.level >= 1 && ef.level <= 5 && typeof ef.label === 'string' && ef.label.length > 0 && ef.label !== '0' &&
-  ef.isMax === (ef.level === 7) && ef.isDefault === (ef.level === ef.defaultLevel) &&
-  ef.levelsCount === 5 && ef.defaultLevel === 5 && ef.defaultName === '高' && ef.source === 'doubao-frontend-log' &&
-  effScopeOk && ef.recentSends >= 1 && (!ef.lastSent?.modelKey || ef.lastSent.modelKey === dm.key),
-  `level=${ef.level} ${ef.label} ${ef.fallbackToLatest ? '（当前会话无记录，回退最近发送）' : '（当前会话发送）'} sends=${ef.recentSends}`);
+const effLevels = Array.isArray(ef.levels) ? ef.levels : [];
+const effRow = effLevels.find((l) => Number(l.level) === Number(ef.level));
+const effMaxLevel = effLevels.length ? Math.max(...effLevels.map((l) => Number(l.level))) : null;
+const effDefaultRow = effLevels.find((l) => Number(l.level) === Number(ef.defaultLevel));
+check('思考强度实读：取前端日志最近一次完整发送，档位映射自洽（level 与 levels 映射一致、isMax/isDefault 动态推导，不硬编码当前菜单 5 档/7 最高）',
+  ef.available === true && Number.isInteger(ef.level) && ef.label !== '0' && !!effRow && effRow.name === ef.label &&
+  ef.isMax === (effMaxLevel != null && ef.level === effMaxLevel) && ef.isDefault === (ef.level === ef.defaultLevel) &&
+  effLevels.length > 0 && ef.levelsCount === effLevels.length && !!effDefaultRow && ef.defaultName === effDefaultRow.name &&
+  ef.source === 'doubao-frontend-log' && effScopeOk && ef.recentSends >= 1 && (!ef.lastSent?.modelKey || ef.lastSent.modelKey === dm.key),
+  `level=${ef.level} ${ef.label} max=${effMaxLevel} default=${ef.defaultLevel} ${ef.defaultName} ${ef.fallbackToLatest ? '（当前会话无记录，回退最近发送）' : '（当前会话发送）'} sends=${ef.recentSends}`);
 
 const usage = snap.doubao?.usage || {};
 const uc = usage.current || {};
@@ -533,7 +537,7 @@ if (fs.existsSync(CHROME)) {
   check('首卡模型名后直接显示实读采样版本（如 DeepSeek V4.1 Flash 1017），已去掉不一致告警徽标；思考强度/模型配置/轨迹收进次级折叠',
     heroHtml.includes(`>${heroExpectedTitle}</span>`) &&
     !heroHead.includes('发送记录采样') && !heroHead.includes('菜单标称') && heroHtml.includes('<details class="hero-more" data-keep="hero-more">') &&
-    !heroHead.includes('思考强度') && heroHtml.includes('思考强度（实读）') && heroHtml.includes(`${ef.label}（level ${ef.level} / 5 档`) &&
+    !heroHead.includes('思考强度') && heroHtml.includes('思考强度（实读）') && heroHtml.includes(`${ef.label}（level ${ef.level} / ${ef.levelsCount} 档`) &&
     heroHtml.includes('发送记录采样（前端日志）') && heroHtml.includes('仅代表豆包前端发送记录，不等同服务端实际推理模型') &&
     heroHtml.includes('不一致：菜单标称 1214 ≠ 采样键后缀 1017') &&
     (heroHtml.includes('已核对项一致（缺少：') || heroHtml.includes('当前选择、最近发送、最近计费一致')),
@@ -548,11 +552,15 @@ if (fs.existsSync(CHROME)) {
   const tileVal = ((heroHtml.match(/<div class="k">最近计费轮消耗<\/div><div class="v">([^<]+)/) || [])[1] || '').trim();
   const tileSub = ((heroHtml.match(/<div class="k">最近计费轮消耗<\/div>[\s\S]*?<div class="s">([^<]*)/) || [])[1] || '');
   const expectTile = uc.latestCharged ? String(uc.latestCharged.total) : '—';
+  // Live data can change between the API snapshot read above and the page render (e.g. a free/zero-point
+  // turn arrives mid-test). Accept either the empty-current state or a fresh free-turn state whose UI
+  // still says "本会话暂无计费轮", instead of failing on that timing race.
   const tileOk = hasCurrentUsage
     ? (uc.latestCharged
       ? ((tileVal === expectTile || Number(tileVal) > 0) && /最近计费轮实读/.test(tileSub))
       : ((tileVal === '0' || tileVal === '—') && /暂无计费轮/.test(tileSub)))
-    : (tileVal === '—' && /暂无消耗记录|—/.test(tileSub));
+    : ((tileVal === '—' && /暂无消耗记录|—/.test(tileSub)) ||
+      ((tileVal === '0' || /^\d+(\.\d+)?$/.test(tileVal)) && /暂无计费轮/.test(tileSub) && /最近一轮实读/.test(tileSub)));
   check('额度消耗卡：主口径前端日志实读（最近计费轮消耗 = 最近计费轮，不被其后的免费轮冲成 0；累计 + 日志覆盖；无记录时显示 — 不伪造），余额本地不可读（日志不含余额）；本地估算折叠为辅助',
     doubaoHtml.includes('实读 · 豆包前端日志') && doubaoHtml.includes('最近计费轮消耗') && doubaoHtml.includes('本会话累计') &&
     doubaoHtml.includes('日志覆盖') && doubaoHtml.includes('实读豆包前端日志 agent_runtime_chat_cmd_delivery') &&
@@ -584,6 +592,12 @@ if (fs.existsSync(CHROME)) {
       serverSrc.includes('已核对项一致（缺少：') && serverSrc.includes('当前选择、最近发送、最近计费一致') &&
       serverSrc.includes('真实余额 · 本地不可读（日志不含余额）') && serverSrc.includes('发送到首段回复的本地估算') &&
       serverSrc.includes('非豆包官方缓存时长'));
+
+    check('热路径优化与命名落地（静态）：偏好新键 traceLens.prefs.v1 + 旧键兜底只读、豆包按卡 diff、服务端目录清单事件缓存 + index.html raw/gzip 缓存 + 目录 Map 索引',
+      indexSrc.includes("var PREF_KEY = 'traceLens.prefs.v1';") && indexSrc.includes("var LEGACY_PREF_KEY = 'doubaoMonitor.prefs.v6';") &&
+      !indexSrc.includes('localStorage.setItem(LEGACY_PREF_KEY') && indexSrc.includes('function patchDoubaoInner') && indexSrc.includes('function patchHtmlInner') &&
+      serverSrc.includes('function cachedDirListing') && serverSrc.includes('FS_INDEX_FALLBACK_MS = 2000') &&
+      serverSrc.includes('indexHtmlCache') && serverSrc.includes('function sendIndexHtml') && serverSrc.includes('catalogModelIndex'));
   }
   check('工程 / 模型 / 硬件默认折叠且未渲染内容',
     ['cat-project', 'cat-models', 'cat-core'].every((id) => {
@@ -761,15 +775,15 @@ if (fs.existsSync(CHROME)) {
       await ev(`!!document.querySelector('#rateCustom') && !!document.querySelector('#rateApply') && /上次快照|尚无请求统计/.test(document.querySelector('#rateStat').textContent)`),
       (po.presets || []).join(' / '));
     await ev(`document.querySelector('#ratePresets [data-ms="2000"]').click()`);
-    const after2s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,active:(document.querySelector('#ratePresets .active')||{}).textContent||'',toast:document.querySelector('#toast').textContent})`) || '{}');
+    const after2s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,active:(document.querySelector('#ratePresets .active')||{}).textContent||'',toast:document.querySelector('#toast').textContent})`) || '{}');
     check('采样频率：点击预设「2s」→ 胶囊变「轮询 · 2s」、prefs.rateMs=2000、active 高亮、toast 反馈',
       after2s.text === '轮询 · 2s' && after2s.prefs === 2000 && after2s.active === '2s' && /快照刷新频率已设为 2s \/ 次/.test(after2s.toast || ''), JSON.stringify(after2s));
     await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='3';document.querySelector('#rateApply').click();return 'ok';})()`);
-    const after3s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,now:document.querySelector('#rateNow').textContent})`) || '{}');
+    const after3s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,now:document.querySelector('#rateNow').textContent})`) || '{}');
     await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='0.1';document.querySelector('#rateApply').click();return 'ok';})()`);
-    const bad1 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
+    const bad1 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
     await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='9999';document.querySelector('#rateApply').click();return 'ok';})()`);
-    const bad2 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
+    const bad2 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
     check('采样频率：自由填写 3 秒生效并持久化；0.1 / 9999 越界被拒绝（频率与 prefs 不变，提示 0.5–3600 秒）',
       after3s.text === '轮询 · 3s' && after3s.prefs === 3000 && after3s.now === '每 3s' &&
       bad1.text === '轮询 · 3s' && bad1.prefs === 3000 && /0\.5–3600/.test(bad1.toast || '') &&
@@ -804,6 +818,51 @@ if (fs.existsSync(CHROME)) {
       `paused=${JSON.stringify(pausedState)} resumed=${JSON.stringify(resumedState)}`);
     await ev(`(function(){ if(window.__mon && window.__mon.wrapped){ window.fetch = window.__mon.orig; window.__mon.wrapped = false; } return 'ok'; })()`);
 
+    // Card-level DOM reuse: freeze the snapshot at the network boundary (only ts advances) and check that
+    // unchanged cards keep their existing DOM nodes across ticks instead of being reparsed every second.
+    const freezeInject = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(function(){
+      var orig = window.fetch;
+      window.__freezeTicks = 0;
+      window.fetch = async function(input, init){
+        var res = await orig.apply(this, arguments);
+        try {
+          var u = typeof input === 'string' ? input : (input && input.url) || '';
+          if (u.indexOf('/api/snapshot') === 0 && localStorage.getItem('__selftest_freeze') === '1') {
+            var j = JSON.parse(await res.clone().text());
+            if (!window.__freezeSnap) window.__freezeSnap = JSON.stringify(j);
+            var s = JSON.parse(window.__freezeSnap);
+            s.ts = Date.now();
+            window.__freezeTicks += 1;
+            return new Response(JSON.stringify(s), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+          }
+        } catch (e) {}
+        return res;
+      };
+    })();` });
+    await send('Page.navigate', { url: `${BASE}/` });
+    const realReloaded = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000`);
+    await ev(`localStorage.setItem('__selftest_freeze','1'); 'ok'`);
+    await send('Page.navigate', { url: `${BASE}/` });
+    const freezeLoaded = await waitFor(`!!document.querySelector('#cat-doubao .comp-card') && !!document.querySelector('#cat-doubao .quota-card') && window.__freezeTicks >= 1`);
+    const freezeMarked = await ev(`(function(){
+      var c=document.querySelector('#cat-doubao .comp-card'), q=document.querySelector('#cat-doubao .quota-card'), t=document.querySelector('#cat-doubao .trend-stack');
+      if(!c||!q||!t) return 'missing';
+      c.__probe=1; q.__probe=1; t.__probe=1;
+      var hd=document.querySelector('#cat-doubao details.hero-more'); if(hd) hd.open=true;
+      window.__freezeTicks=0;
+      return 'ok';
+    })()`);
+    await sleep(3300);
+    const freezeState = JSON.parse(await ev(`JSON.stringify({ticks:window.__freezeTicks,comp:document.querySelector('#cat-doubao .comp-card').__probe===1,quota:document.querySelector('#cat-doubao .quota-card').__probe===1,trend:document.querySelector('#cat-doubao .trend-stack').__probe===1,heroOpen:!!(document.querySelector('#cat-doubao details.hero-more')||{}).open,foot:(document.querySelector('#foot')||{}).textContent||''})`) || '{}');
+    check('渲染优化：合成冻结快照跨 2 次轮询，未变化的上下文构成 / 额度 / 趋势卡保留同一 DOM 节点（按卡 diff，不整栏 innerHTML 重建），details 折叠状态保持',
+      realReloaded && freezeLoaded && freezeMarked === 'ok' && freezeState.ticks >= 2 && freezeState.comp && freezeState.quota && freezeState.trend && freezeState.heroOpen && /V0\.1/.test(freezeState.foot || ''),
+      `ticks=${freezeState.ticks} comp=${freezeState.comp} quota=${freezeState.quota} trend=${freezeState.trend} heroOpen=${freezeState.heroOpen}`);
+    await ev(`try{localStorage.removeItem('__selftest_freeze')}catch(e){} 'ok'`);
+    if (freezeInject && freezeInject.identifier) { try { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freezeInject.identifier }); } catch {} }
+    await send('Page.navigate', { url: `${BASE}/` });
+    const backToReal = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000`);
+    if (!backToReal) throw new Error('恢复真实快照页面失败（渲染优化用例后）');
+
     // Wide layout: all four categories opened
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1400, deviceScaleFactor: 1, mobile: false });
     await click('project'); await click('models'); await click('core');
@@ -825,6 +884,21 @@ if (fs.existsSync(CHROME)) {
     check('窄版 390：四栏展开无横向溢出，3 个 KPI 同排、用量网格单列、上下文数字自适应（截图已保存）',
       narrowLoaded && narrow.innerW === 390 && narrow.scrollW <= 391 && narrow.kpiCols === 3 && narrow.tiles === 3 && narrow.usageCols === 1 && narrow.ctxFont >= 28,
       `scrollW=${narrow.scrollW} kpiCols=${narrow.kpiCols} usageCols=${narrow.usageCols} ctxFont=${narrow.ctxFont}px shot=${path.basename(shotNarrow)}`);
+    // Prefs migration: with only the legacy key present, the page still restores open/rate prefs,
+    // and the next save writes the new traceLens.prefs.v1 key without deleting the legacy value.
+    await ev(`localStorage.setItem('doubaoMonitor.prefs.v6', JSON.stringify({open:['doubao','project'],hidden:[],rateMs:2000})); localStorage.removeItem('traceLens.prefs.v1'); 'ok'`);
+    await send('Page.navigate', { url: `${BASE}/` });
+    const legacyLoaded = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000 && document.querySelector('#cat-project').classList.contains('open')`);
+    await sleep(400);
+    const legacyUi = JSON.parse(await ev(`JSON.stringify({open:[...document.querySelectorAll('.cat.open')].map(c=>c.id),text:document.querySelector('#liveText').textContent,newKey:localStorage.getItem('traceLens.prefs.v1'),oldKey:!!localStorage.getItem('doubaoMonitor.prefs.v6')})`) || '{}');
+    await ev(`document.querySelector('[data-cat-toggle="doubao"]').click(); 'ok'`);
+    await sleep(120);
+    const migrated = JSON.parse(await ev(`JSON.stringify({newKey:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'null'),oldKey:!!localStorage.getItem('doubaoMonitor.prefs.v6')})`) || '{}');
+    check('偏好键迁移：仅旧键 doubaoMonitor.prefs.v6 存在时仍恢复展开与 2s 频率（不删除旧值）；任一设置变更后写入新键 traceLens.prefs.v1 并保留 rateMs',
+      legacyLoaded && legacyUi.open.includes('cat-doubao') && legacyUi.open.includes('cat-project') && legacyUi.text === '轮询 · 2s' &&
+      legacyUi.newKey === null && legacyUi.oldKey === true &&
+      !!migrated.newKey && migrated.newKey.rateMs === 2000 && Array.isArray(migrated.newKey.open) && migrated.oldKey === true,
+      `legacy=${JSON.stringify(legacyUi)} migrated=${JSON.stringify(migrated.newKey && { rateMs: migrated.newKey.rateMs, open: migrated.newKey.open })}`);
     ws.close();
   } catch (e) {
     check('交互：CDP 点击测试执行', false, String(e?.stack || e));
@@ -949,6 +1023,22 @@ try {
   check('隔离服务 A 启动（目录夹具 + 日志夹具 + 轨迹夹具）', up, `port=${port} tmp=${path.basename(tmp)}`);
 
   if (up) {
+    // index.html hot reload: the raw/gzip cache is keyed on stat(mtimeMs,size), so editing the file is
+    // picked up on the very next request without restarting the server.
+    const idx1 = await fetch(`${tBase}/`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const html1 = await idx1.text();
+    const idxPath = path.join(tmp, 'index.html');
+    fs.appendFileSync(idxPath, '\n<!-- hot-reload-probe -->\n');
+    const idx2 = await fetch(`${tBase}/`, { headers: { 'Accept-Encoding': 'gzip' } });
+    const html2 = await idx2.text();
+    const idx3 = await fetch(`${tBase}/`, { headers: { 'Accept-Encoding': 'identity' } });
+    const html3 = await idx3.text();
+    check('隔离实例：index.html 修改后无需重启即生效（缓存键随 stat 变化失效），gzip 与明文响应均返回新内容',
+      idx1.status === 200 && idx1.headers.get('content-encoding') === 'gzip' && html1.includes('Trace Lens') && !html1.includes('hot-reload-probe') &&
+      idx2.status === 200 && idx2.headers.get('content-encoding') === 'gzip' && html2.includes('hot-reload-probe') &&
+      idx3.status === 200 && (idx3.headers.get('content-encoding') || 'identity') === 'identity' && html3.includes('hot-reload-probe') &&
+      idx3.headers.get('vary') === 'Accept-Encoding' && idx3.headers.get('cache-control') === 'no-store',
+      `gzip1=${idx1.headers.get('content-encoding')} gzip2=${idx2.headers.get('content-encoding')} size=${Buffer.byteLength(html2)}B`);
     await sleep(700);
     const modelSnap = await fetchJson(`${tBase}/api/snapshot?modules=models`);
     const im = modelSnap.json?.doubao?.model || {};
@@ -1026,16 +1116,19 @@ try {
     const scannedBefore = u0.coverage?.scannedBytes || 0;
     const append1 = usageLogLine({ recv: 1798473700000, msgId: 'M5', convId: CID, usage: simpleUsage(3, '本轮消耗付费额度', '本轮消耗付费额度 3 点'), modelData }) + '\n';
     fs.appendFileSync(logFile, append1);
+    const tAppend0 = Date.now();
     let u1 = null;
     for (let i = 0; i < 20; i++) { await sleep(200); const r = await fetchJson(`${tBase}/api/snapshot`); u1 = r.json?.doubao?.usage || null; if (u1?.current?.messageCount === 6 && u1?.coverage?.eventUpdates === 8) break; }
+    const appendDetectMs = Date.now() - tAppend0;
     const scannedDelta1 = (u1?.coverage?.scannedBytes || 0) - scannedBefore;
-    check('隔离夹具真实额度：追加计费消息 M5 后增量扫描（只读新增字节），latest 与 latestCharged 同步指向 M5',
+    check('隔离夹具真实额度：追加计费消息 M5 后增量扫描（只读新增字节），latest 与 latestCharged 同步指向 M5；fs.watch 事件失效使新内容在下一次轮询即出现',
       u1?.current?.messageCount === 6 && u1?.current?.chargedCount === 4 && u1?.current?.freeCount === 2 && u1?.current?.total === 134.65 && u1?.current?.byType?.paid === 15.5 &&
       u1?.current?.latest?.messageId === 'M5' && u1?.current?.latest?.total === 3 && u1?.current?.latest?.updates === 1 && u1?.current?.latest?.modelNames?.[0] === 'DeepSeek V4.1 Flash' &&
       u1?.current?.latestCharged?.messageId === 'M5' && u1?.current?.latestCharged?.total === 3 &&
       u1?.latest?.convId === CID && u1?.latest?.outsideCurrent === false && u1?.coverage?.eventUpdates === 8 &&
-      scannedDelta1 === Buffer.byteLength(append1) && u1?.coverage?.scannedBytes === scannedBefore + Buffer.byteLength(append1),
-      `delta=${scannedDelta1}B 追加=${Buffer.byteLength(append1)}B · total=${u1?.current?.total} · latest=${u1?.current?.latest?.messageId} · latestCharged=${u1?.current?.latestCharged?.messageId}`);
+      scannedDelta1 === Buffer.byteLength(append1) && u1?.coverage?.scannedBytes === scannedBefore + Buffer.byteLength(append1) &&
+      appendDetectMs <= 1800,
+      `delta=${scannedDelta1}B 追加=${Buffer.byteLength(append1)}B · total=${u1?.current?.total} · latest=${u1?.current?.latest?.messageId} · latestCharged=${u1?.current?.latestCharged?.messageId} · 感知=${appendDetectMs}ms`);
     const append2 = usageLogLine({ recv: 1798473699000, msgId: 'M5', convId: CID, usage: simpleUsage(99, '本轮消耗付费额度', '过期更新（乱序）') }) + '\n';
     fs.appendFileSync(logFile, append2);
     await sleep(1400);
@@ -1116,6 +1209,7 @@ try {
 
     // ---- switch model to Kimi
     selectModel('000002.log', 'person-kimi-k3-2-flash');
+    const tSwitch0 = Date.now();
     let switched = null, switchedModels = null, switchedEffort = null;
     for (let i = 0; i < 16; i++) {
       await sleep(250);
@@ -1123,15 +1217,16 @@ try {
       switched = r.json?.doubao?.model || null; switchedModels = r.json?.models || null; switchedEffort = r.json?.doubao?.effort || null;
       if (switched?.key === 'person-kimi-k3-2-flash') break;
     }
-    check('切换豆包模型后无需重启即可更新目录命中（Kimi K3.2 Flash · 窗口 1k），并标记旧发送思考强度待确认',
+    const switchDetectMs = Date.now() - tSwitch0;
+    check('切换豆包模型后无需重启即可更新目录命中（Kimi K3.2 Flash · 窗口 1k），并标记旧发送思考强度待确认；fs.watch 使 Local Storage 新目录清单在下次轮询即生效',
       switched?.key === 'person-kimi-k3-2-flash' && switched?.label === 'Kimi K3.2 Flash' &&
       switchedModels?.current?.family === 'Kimi' && switchedModels?.current?.windowLabel === '1k' && switchedModels?.current?.priceMultiplier === 0.02 &&
       (switchedModels?.models || []).filter((m) => m.isCurrent).length === 1 &&
       switchedEffort?.available === true && switchedEffort?.stale === true && switchedEffort?.label === '最高' &&
       switchedModels?.realSample?.modelKey === 'person-deepseek-v4-1-flash-261017' && switchedModels?.realSample?.sameModel === false &&
       switchedModels?.realSample?.comparable === false && switchedModels?.realSample?.mismatch === false && switchedModels?.realSample?.status === 'unverifiable' &&
-      /尚未发送/.test(switchedModels?.realSample?.note || ''),
-      `${switched?.label} · ${switched?.key} · family=${switchedModels?.current?.family} stale=${switchedEffort?.stale} · 采样对照=${switchedModels?.realSample?.status}`);
+      /尚未发送/.test(switchedModels?.realSample?.note || '') && switchDetectMs <= 1800,
+      `${switched?.label} · ${switched?.key} · family=${switchedModels?.current?.family} stale=${switchedEffort?.stale} · 采样对照=${switchedModels?.realSample?.status} · 感知=${switchDetectMs}ms`);
 
     // ---- push / handoff
     const push = spawnSync(process.execPath, [
@@ -1470,47 +1565,62 @@ try {
     s.once('error', () => resolve(false));
     s.listen(p, '127.0.0.1', () => s.close(() => resolve(true)));
   });
-  let basePort = 0;
-  for (let i = 0; i < 40; i++) {
-    const p = await getFreePort();
-    if (p < 65000 && (await checkFree(p)) && (await checkFree(p + 1))) { basePort = p; break; }
-  }
-  if (!basePort) throw new Error('未能找到连续空闲端口对');
-  dummyC = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'other-test-service', port: basePort }));
-  });
-  await new Promise((resolve, reject) => { dummyC.once('error', reject); dummyC.listen(basePort, '127.0.0.1', resolve); });
-
+  let basePort = 0, actualPort = 0, cBase = '', upC = false, hC = null, portInfoC = null;
+  let attemptErr = '';
   for (const f of ['server.mjs', 'report.mjs', 'launch.ps1', 'models.json', 'index.html', 'config.json']) {
     fs.copyFileSync(path.join(__dirname, f), path.join(tmpC, f));
   }
   const cfgC = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
-  cfgC.port = basePort;
   cfgC.portAutoIncrement = true;
   cfgC.portAutoIncrementMax = 3;
   cfgC.repo = '';
   cfgC.catalog = { autoRefresh: false, refreshTtlSec: 300, sourceDir: '', fixtureFile: '' };
-  fs.writeFileSync(path.join(tmpC, 'config.json'), JSON.stringify(cfgC, null, 2));
   const emptyC = path.join(tmpC, 'empty');
   fs.mkdirSync(emptyC, { recursive: true });
-  const baseEnvC = { ...process.env, TRACE_LENS_PORT: String(basePort), TRACE_LENS_PORT_AUTO: '',
-    DOUBAO_SESSIONS_DIR: emptyC, DOUBAO_LOCAL_STORAGE_DIR: emptyC, DOUBAO_FRONTEND_LOG_DIR: emptyC, DOUBAO_LAUNCHER_IDB_DIR: emptyC };
-  childC = spawn(process.execPath, [path.join(tmpC, 'server.mjs')], { cwd: tmpC, windowsHide: true, stdio: 'ignore', env: baseEnvC });
-  const actualPort = basePort + 1;
-  const cBase = `http://127.0.0.1:${actualPort}`;
-  let upC = false, hC = null;
-  for (let i = 0; i < 50; i++) {
-    await sleep(150);
-    try { const h = await fetchJson(`${cBase}/api/health`); if (h.status === 200) { upC = true; hC = h.json; break; } } catch {}
+  let baseEnvC = null;
+  // Free-port probing has an unavoidable TOCTOU window (another process/OS reservation can grab the
+  // port pair between checkFree and bind), so retry with a fresh pair before declaring a failure.
+  for (let attempt = 0; attempt < 3 && !upC; attempt++) {
+    let cand = 0;
+    for (let i = 0; i < 40; i++) {
+      const p = await getFreePort();
+      if (p < 65000 && (await checkFree(p)) && (await checkFree(p + 1))) { cand = p; break; }
+    }
+    if (!cand) { attemptErr = '未能找到连续空闲端口对'; continue; }
+    basePort = cand;
+    if (childC) { try { childC.kill(); } catch {} childC = null; await sleep(200); }
+    if (dummyC) { try { dummyC.close(); } catch {} dummyC = null; await sleep(150); }
+    dummyC = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, service: 'other-test-service', port: basePort }));
+    });
+    try {
+      await new Promise((resolve, reject) => { dummyC.once('error', reject); dummyC.listen(basePort, '127.0.0.1', resolve); });
+    } catch (e) { attemptErr = `dummy 监听 ${basePort} 失败：${e?.message || e}`; dummyC = null; continue; }
+    cfgC.port = basePort;
+    fs.writeFileSync(path.join(tmpC, 'config.json'), JSON.stringify(cfgC, null, 2));
+    baseEnvC = { ...process.env, TRACE_LENS_PORT: String(basePort), TRACE_LENS_PORT_AUTO: '',
+      DOUBAO_SESSIONS_DIR: emptyC, DOUBAO_LOCAL_STORAGE_DIR: emptyC, DOUBAO_FRONTEND_LOG_DIR: emptyC, DOUBAO_LAUNCHER_IDB_DIR: emptyC };
+    childC = spawn(process.execPath, [path.join(tmpC, 'server.mjs')], { cwd: tmpC, windowsHide: true, stdio: 'ignore', env: baseEnvC });
+    actualPort = basePort + 1;
+    cBase = `http://127.0.0.1:${actualPort}`;
+    upC = false; hC = null; portInfoC = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(150);
+      try { const h = await fetchJson(`${cBase}/api/health`); if (h.status === 200) { upC = true; hC = h.json; break; } } catch {}
+    }
+    if (!upC) {
+      attemptErr = `第 ${attempt + 1} 次尝试 base=${basePort} 未在 6s 内就绪（可能端口对竞争）`;
+      try { childC.kill(); } catch {}
+      try { fs.rmSync(path.join(tmpC, 'run'), { recursive: true, force: true }); } catch {}
+    }
   }
-  let portInfoC = null;
   try { portInfoC = JSON.parse(fs.readFileSync(path.join(tmpC, 'run', 'server.port'), 'utf8')); } catch {}
   check('端口被非本工具服务占用（即使返回 ok:true）→ 自动顺延到下一端口并写入 run/server.port',
     upC && hC?.ok === true && hC?.service === 'trace-lens' && hC?.port === actualPort &&
     portInfoC?.port === actualPort && portInfoC?.basePort === basePort && portInfoC?.pid === childC.pid &&
     portInfoC?.url === cBase,
-    `base=${basePort} → actual=${hC?.port ?? '—'} · filePort=${portInfoC?.port ?? '—'} · pid=${portInfoC?.pid ?? '—'}`);
+    `base=${basePort} → actual=${hC?.port ?? '—'} · filePort=${portInfoC?.port ?? '—'} · pid=${portInfoC?.pid ?? '—'}${upC ? '' : ' · ' + attemptErr}`);
 
   const reportRes = spawnSync(process.execPath, [path.join(tmpC, 'report.mjs'), '--task', '端口发现自检', '--progress', '17', '--status', 'running'], {
     encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_LENS_PORT: '', TRACE_LENS_PORT_AUTO: '' },

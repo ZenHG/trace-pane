@@ -1,0 +1,30 @@
+name: Feature request / 功能建议
+description: Propose an improvement that respects the project's zero-dependency, local-only and honest-label boundaries.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 使用场景与问题
+      description: What workflow is hard or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal / 建议方案
+      description: Describe the desired behavior and which category/API it affects.
+    validations:
+      required: true
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: Project boundaries / 项目边界
+      options:
+        - label: This keeps zero runtime npm dependencies and listens on loopback only.
+          required: true
+        - label: This does not present estimates as server-side truth or fabricate balance/context values.
+          required: true
+        - label: This does not add other app data sources or vendor names beyond the documented Doubao compatibility scope.
+          required: true

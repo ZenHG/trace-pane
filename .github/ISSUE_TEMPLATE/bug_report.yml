@@ -1,0 +1,55 @@
+name: Bug report / 问题反馈
+description: Report a reproducible defect in Trace Lens (redact private paths and account data).
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Do **not** paste local usernames, profile directories, absolute private paths,
+        tokens, account balance screenshots, or `state/` files. For security issues, follow `SECURITY.md` instead of opening a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened? / 现象
+      description: A concise description of the bug and the expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. Start the service with ...
+        2. Open http://127.0.0.1:47831/ ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Trace Lens version / 版本
+      description: Shown in the dashboard header and `/api/health` (current release line is V0.1).
+      placeholder: V0.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 环境
+      description: Windows version, Node.js version, browser, and whether the dashboard is opened in the built-in browser or an external browser.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Diagnostic checks / 自检结果
+      description: Output summary of `npm run check`, `npm run hygiene`, and `node selftest.mjs` if you can run them (remove local paths).
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check / 隐私确认
+      options:
+        - label: I removed local usernames, profile directories, private repository paths, tokens, and account data from this report.
+          required: true
