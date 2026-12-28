@@ -1,4 +1,4 @@
-# Trace Lens (V0.1)
+# Trace Pane (V0.1)
 
 [简体中文](README.md) · English
 
@@ -24,10 +24,10 @@ Open `http://127.0.0.1:47831/` in a browser, or open it in a right-side workspac
 
 ### Port selection and conflicts
 
-- The default port is `47831` and **does not auto-increment by default**. If another program occupies the port, `server.mjs` prints `[monitor] port 47831 already in use (set config.json portAutoIncrement=true or TRACE_LENS_PORT to use another port)` and exits 2. `launch.ps1` then fails after the health-check timeout and prints the tail of `logs\server.err.log` for diagnosis.
-- **Optional bounded auto-increment**: set `portAutoIncrement` to `true` in `config.json` (or set `TRACE_LENS_PORT_AUTO=1` temporarily). On `EADDRINUSE`, `server.mjs` tries following ports up to `portAutoIncrementMax` extra ports (default `20`, maximum 100 and never above 65535). After listening, the actual `port / basePort / pid / url` is written to `run\server.port`; `launch.ps1` prints `MONITOR_STARTED http://127.0.0.1:<actual-port> pid=<pid>`, and `report.mjs` plus existing-instance detection read that file automatically.
-- If the target port or the port in `run\server.port` is already served by a Trace Lens instance (`/api/health` returns `service: "trace-lens"` and `ok: true`), `launch.ps1` outputs `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>` and exits 0. Starting `server.mjs` directly also detects a running instance and exits 0, so two instances never share `state/`. Other services that merely return `ok: true` are not mistaken for this tool.
-- To pick another port manually, edit `port` in `config.json` before startup or set `TRACE_LENS_PORT=<port>` (the environment variable takes precedence). `launch.ps1`, `server.mjs`, `report.mjs`, and same-origin page requests share the actual port; the Host/Origin write gate also binds to the actual port. **After an automatic shift, tabs or bookmarks pointing at `47831` do not redirect; open the URL printed by `launch.ps1` or recorded in `run\server.port`.**
+- The default port is `47831` and **does not auto-increment by default**. If another program occupies the port, `server.mjs` prints `[monitor] port 47831 already in use (set config.json portAutoIncrement=true or TRACE_PANE_PORT to use another port)` and exits 2. `launch.ps1` then fails after the health-check timeout and prints the tail of `logs\server.err.log` for diagnosis.
+- **Optional bounded auto-increment**: set `portAutoIncrement` to `true` in `config.json` (or set `TRACE_PANE_PORT_AUTO=1` temporarily). On `EADDRINUSE`, `server.mjs` tries following ports up to `portAutoIncrementMax` extra ports (default `20`, maximum 100 and never above 65535). After listening, the actual `port / basePort / pid / url` is written to `run\server.port`; `launch.ps1` prints `MONITOR_STARTED http://127.0.0.1:<actual-port> pid=<pid>`, and `report.mjs` plus existing-instance detection read that file automatically.
+- If the target port or the port in `run\server.port` is already served by a Trace Pane instance (`/api/health` returns `service: "trace-pane"` and `ok: true`), `launch.ps1` outputs `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>` and exits 0. Starting `server.mjs` directly also detects a running instance and exits 0, so two instances never share `state/`. Other services that merely return `ok: true` are not mistaken for this tool.
+- To pick another port manually, edit `port` in `config.json` before startup or set `TRACE_PANE_PORT=<port>` (the environment variable takes precedence). `launch.ps1`, `server.mjs`, `report.mjs`, and same-origin page requests share the actual port; the Host/Origin write gate also binds to the actual port. **After an automatic shift, tabs or bookmarks pointing at `47831` do not redirect; open the URL printed by `launch.ps1` or recorded in `run\server.port`.**
 - The server listens only on the `127.0.0.1` loopback interface; changing the port never exposes it to the LAN or internet. `stop.ps1` removes both `run\server.pid` and `run\server.port`.
 
 Push build/test progress with `report.mjs`:
@@ -37,7 +37,7 @@ node report.mjs --task "build" --progress 45 --stage "tsc" --detail "compiling" 
 node report.mjs --clear
 ```
 
-> When no monitored repository is configured, the Git section shows “未配置监测仓库” and reads no repository. Configure it explicitly with `TRACE_LENS_REPO` or `repo` in `config.json` (empty by default).
+> When no monitored repository is configured, the Git section shows “未配置监测仓库” and reads no repository. Configure it explicitly with `TRACE_PANE_REPO` or `repo` in `config.json` (empty by default).
 
 ## Categories
 
@@ -54,7 +54,7 @@ node report.mjs --clear
 
 ## Sampling rate and resource use
 
-- **Adjustable polling**: click the top-right pill (default `实时 · 1s`) for presets (`1s`, `2s`, `5s`, `10s`, `30s`) or a custom 0.5–3600 second interval; preferences are stored in `localStorage` under `traceLens.prefs.v1` (legacy key `doubaoMonitor.prefs.v6` is read only as a fallback; saves write the new key and leave the legacy value untouched).
+- **Adjustable polling**: click the top-right pill (default `实时 · 1s`) for presets (`1s`, `2s`, `5s`, `10s`, `30s`) or a custom 0.5–3600 second interval; preferences are stored in `localStorage` under `tracePane.prefs.v1` (legacy keys `traceLens.prefs.v1` and the older `doubaoMonitor.prefs.v6` are read only as fallbacks; saves write the new key and leave legacy values untouched).
 - **Background pause**: hiding the tab stops the timer and shows `后台暂停`; returning performs an immediate refresh. Requests are serialized with an 8s `AbortController` timeout.
 - **Server-side reductions (no change to collection/calculation semantics)**:
   - Local Storage model selection: the directory listing (`readdir` + per-file `stat`) is cached and invalidated by `fs.watch` events with a 2s TTL safety net; idle polling no longer scans the folder on every request. File contents remain cached per `size:mtime` so unchanged files are never re-read; a model switch invalidates the listing on the next 250ms test poll (~0.28s in the isolated fixture).
@@ -96,21 +96,21 @@ node report.mjs --clear
 | `GET /api/snapshot?modules=models` | Adds model catalog; `project` adds Git/process data (skipped when `repo` is empty); `system` adds CPU/GPU; modules can be comma-combined |
 | `POST /api/catalog/refresh` | Refresh catalog; requires write-gate headers; body `{"force":true}` forces a re-parse |
 | `GET /api/handoff` | Markdown progress summary (context dual-track, latest charged turn/session totals, send-record sampling, locally unreadable balance, quota estimate, catalog freshness, effort, composition, TTFT, cache state; no absolute local paths) |
-| `POST /api/push` | Push/update task progress from `report.mjs`; requires `X-Trace-Lens: 1` + `Content-Type: application/json` |
+| `POST /api/push` | Push/update task progress from `report.mjs`; requires `X-Trace-Pane: 1` + `Content-Type: application/json` |
 | `POST /api/cache/config` | Update reference TTL (15–3600s), warning lead time (`5–ttlSec`), auto keep-warm switch/command/limits; server clamps values and rejects invalid JSON |
 
 Example direct write call:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
-  -Headers @{ 'X-Trace-Lens' = '1' } -ContentType 'application/json' `
+  -Headers @{ 'X-Trace-Pane' = '1' } -ContentType 'application/json' `
   -Body '{"task":"demo","progress":10,"stage":"init","status":"running"}'
 ```
 
 ## Security and privacy
 
 - **Loopback only**: the service binds `127.0.0.1` (default port 47831, optional manual change or bounded auto-increment) and validates the `Host` header against `127.0.0.1:<actual-port>` / `localhost:<actual-port>` to prevent DNS rebinding.
-- **Same-origin write gate**: `POST` endpoints require an existing same-origin `Origin`/`Referer`, `Sec-Fetch-Site` of `same-origin`/`none` when present, custom header `X-Trace-Lens: 1`, and `Content-Type: application/json`. No CORS headers are returned; `OPTIONS` returns 405.
+- **Same-origin write gate**: `POST` endpoints require an existing same-origin `Origin`/`Referer`, `Sec-Fetch-Site` of `same-origin`/`none` when present, custom header `X-Trace-Pane: 1`, and `Content-Type: application/json`. No CORS headers are returned; `OPTIONS` returns 405.
 - **Input and response boundaries**: 64KB request-body limit (413), invalid/empty/non-object JSON 400, wrong content type 415, unknown routes 404; static serving exposes only `/` and `/index.html`. Responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`, `Cross-Origin-Resource-Policy: same-origin`, and CSP.
 - **Privacy**: `/api/health`, default snapshots, `sourceDetail`, startup logs, and footer never expose usernames, profile directories, repository paths, or internal addresses. Process command paths are redacted to `…\filename`; `git.repo` returns only the directory name. `state/` and `logs/` are runtime-only.
 - **Auto keep-warm command**: when enabled and configured, the service executes the saved command through the local shell on “possibly cooling / possibly cold” states (15s timeout, cooldown and per-session limits). It is not a sandbox; only configure commands you trust.
@@ -118,7 +118,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 
 ## Release and open-source hygiene
 
-- **License**: MIT (`LICENSE`); the current copyright holder is the generic placeholder `trace-lens contributors` and **must be replaced with a real person or organization before public distribution**. `LICENSING.md` records the single-license scope, the zero-third-party-runtime-dependency boundary, and trademark boundaries.
+- **License**: MIT (`LICENSE`); the current copyright holder is the generic placeholder `trace-pane contributors` and **must be replaced with a real person or organization before public distribution**. `LICENSING.md` records the single-license scope, the zero-third-party-runtime-dependency boundary, and trademark boundaries.
 - **Bilingual docs**: `README.md` (Simplified Chinese) and `README.en.md` (English) link to each other at the top.
 - **Trademark and naming boundary**: the product and repository names stay neutral; Doubao/Doubao marks are not used as the product name, repository name, logo, or icon. The dashboard category title is “当前会话 · 实时观测” and the footer shows an unofficial notice; “Doubao” appears only in compatibility and data-source descriptions. Future Doubao store/plugin submission requires an enterprise account and a privacy-policy URL; the arbitrary local-shell auto keep-warm feature is not recommended for a store build (the current open-source local build keeps it off by default with a risk warning).
 - **Security and contribution docs**: `SECURITY.md`, `CONTRIBUTING.md`, and `LICENSING.md` live in the repository root. `CONTRIBUTING.md` documents how the publisher adds the Git remote and enables private vulnerability reporting after creating the public repository; no remote URL or Issues address is fabricated.
@@ -137,15 +137,15 @@ npm run check
 npm run hygiene
 ```
 
-`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **158 passed, 0 failed**; `npm run hygiene`: **27 passed, 0 failed** (the self-test includes optional port fallback/`run\server.port` discovery, launch/report reuse, duplicate-instance protection, fail-fast when disabled, index.html hot-reload cache invalidation, fs.watch listing invalidation timings, card-level DOM reuse, prefs migration, and dynamic effort-level mapping checks). `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required. CI runs only `check` and `hygiene`; `selftest.mjs` cannot run in the Ubuntu CI because it requires this Windows host environment.
+`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **159 passed, 0 failed**; `npm run hygiene`: **27 passed, 0 failed** (the self-test includes optional port fallback/`run\server.port` discovery, launch/report reuse, duplicate-instance protection, fail-fast when disabled, index.html hot-reload cache invalidation, fs.watch listing invalidation timings, card-level DOM reuse, prefs migration, and dynamic effort-level mapping checks). `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required. CI runs only `check` and `hygiene`; `selftest.mjs` cannot run in the Ubuntu CI because it requires this Windows host environment.
 
 ## Environment variables (testing or migration)
 
-- `TRACE_LENS_HOME`: self-contained skill/repository directory
-- `TRACE_LENS_PORT`: override listening port (default 47831; shared by `launch.ps1`, `server.mjs`, and `report.mjs`; takes precedence over `config.json.port`)
-- `TRACE_LENS_PORT_AUTO`: set to `1`/`true` to enable optional bounded auto-increment (overrides `config.json.portAutoIncrement`), or `0`/`false` to disable it
+- `TRACE_PANE_HOME`: self-contained skill/repository directory
+- `TRACE_PANE_PORT`: override listening port (default 47831; shared by `launch.ps1`, `server.mjs`, and `report.mjs`; takes precedence over `config.json.port`)
+- `TRACE_PANE_PORT_AUTO`: set to `1`/`true` to enable optional bounded auto-increment (overrides `config.json.portAutoIncrement`), or `0`/`false` to disable it
 - `config.json` `portAutoIncrement` (default `false`) and `portAutoIncrementMax` (default `20`): auto-increment switch and maximum extra attempts; the actual port is written to `run\server.port`
-- `TRACE_LENS_REPO`: explicit monitored repository (none read when unset and `config.json.repo` is empty)
+- `TRACE_PANE_REPO`: explicit monitored repository (none read when unset and `config.json.repo` is empty)
 - `DOUBAO_PROFILE_DIR`: override the Doubao profile directory
 - `DOUBAO_AGENT_WORKSPACE`: override the workspace containing `.sessions`
 - `DOUBAO_USER_DATA_DIR`: override the Doubao `User Data` root

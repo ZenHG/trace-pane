@@ -1,6 +1,6 @@
 # Contributing / 贡献指南
 
-Thanks for improving Trace Lens. / 感谢参与本地会话观测台。
+Thanks for improving Trace Pane. / 感谢参与本地会话观测台。
 
 ## Ground rules / 基本约定
 
@@ -41,7 +41,7 @@ git push -u origin main
 ```
 
 - Enable **Issues**, **Discussions** (optional), and **Private vulnerability reporting** on the host so `SECURITY.md` and the issue templates work as documented. Do not replace `SECURITY.md` with a placeholder URL before the host exists.
-- Replace the placeholder copyright holder `trace-lens contributors` in `LICENSE` (and `LICENSING.md`) with the real person or organization before public distribution.
+- Replace the placeholder copyright holder `trace-pane contributors` in `LICENSE` (and `LICENSING.md`) with the real person or organization before public distribution.
 - Add the public repository URL to `README.md` / `README.en.md` / `package.json` only after the remote exists; the offline hygiene gate deliberately rejects invented forge URLs in security/contribution docs.
 
 ## Pull request checklist / 提交检查

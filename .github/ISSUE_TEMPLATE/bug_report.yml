@@ -1,5 +1,5 @@
 name: Bug report / 问题反馈
-description: Report a reproducible defect in Trace Lens (redact private paths and account data).
+description: Report a reproducible defect in Trace Pane (redact private paths and account data).
 title: "[Bug] "
 labels: ["bug"]
 body:
@@ -28,7 +28,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Trace Lens version / 版本
+      label: Trace Pane version / 版本
       description: Shown in the dashboard header and `/api/health` (current release line is V0.1).
       placeholder: V0.1
     validations:

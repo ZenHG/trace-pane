@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Trace Lens self-test (V0.1).
+ * Trace Pane self-test (V0.1).
  * Run: node selftest.mjs
  * Read-only against the live local service + isolated temp servers (fixture + real IndexedDB copy) for write/refresh/context checks.
  * Paths are auto-detected (Chromium / Doubao profile); override with CHROME_PATH / DOUBAO_PROFILE_DIR / DOUBAO_LOCAL_STORAGE_DIR / DOUBAO_LAUNCHER_IDB_DIR.
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BASE = process.env.TRACE_LENS_URL || 'http://127.0.0.1:47831';
+const BASE = process.env.TRACE_PANE_URL || 'http://127.0.0.1:47831';
 function detectChrome() {
   if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
   const pw = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
@@ -62,7 +62,7 @@ const PROFILE_DIR = detectProfileDir();
 const LS_SRC = process.env.DOUBAO_LOCAL_STORAGE_DIR || (PROFILE_DIR ? path.join(PROFILE_DIR, 'Local Storage', 'leveldb') : '');
 const CHROME = detectChrome();
 const IDB_SRC = process.env.DOUBAO_LAUNCHER_IDB_DIR || (PROFILE_DIR ? path.join(PROFILE_DIR, 'IndexedDB', 'chrome_doubao-launcher_0.indexeddb.leveldb') : '');
-const POST_HEADERS = { 'Content-Type': 'application/json', 'X-Trace-Lens': '1' };
+const POST_HEADERS = { 'Content-Type': 'application/json', 'X-Trace-Pane': '1' };
 // Scrub guard: patterns for non-Doubao traces that must never appear in shipped files.
 // The pattern source is base64-encoded at rest so this guard itself does not reintroduce those names.
 const SCRUB_RE = new RegExp(Buffer.from('XGIoPzphbnRpZ3Jhdml0eXxhbnRpW1xzXy1dP2dyYXZpdHl8YWd5Wy1fXT9kYXJ0fGFneXxnZW1pbml8Y2xhdWRlfG9wZW5haXxvcGVuW1xzXy1dP2FpfGNoYXRncHR8Z3B0fGFudGhyb3BpY3xjb3BpbG90fGNvZGV4fHdpbmRzdXJmKVxifOWklumDqOWPguiAg3zlpJbpg6jkvJror5185aSW6YOo5qih5Z6LfOWPguiAg+aPkuS7tnzlpJbpg6jmj5Lku7Y=', 'base64').toString('utf8'), 'i');
@@ -201,7 +201,7 @@ section('发布卫生、隐私与本地服务安全边界');
     pre.status === 405 && !pre.headers['access-control-allow-origin'] && !pre.headers['access-control-allow-methods']);
   const noHdr = await rawReq('POST', `${BASE}/api/cache/config`, { 'Content-Type': 'application/json' }, JSON.stringify({ ttlSec: 180 }));
   check('写接口缺少自定义防护头被拒绝（403，防跨站简单请求/表单 CSRF）', noHdr.status === 403);
-  const wrongCt = await rawReq('POST', `${BASE}/api/cache/config`, { 'Content-Type': 'text/plain', 'X-Trace-Lens': '1' }, '{}');
+  const wrongCt = await rawReq('POST', `${BASE}/api/cache/config`, { 'Content-Type': 'text/plain', 'X-Trace-Pane': '1' }, '{}');
   check('写接口非 application/json 被拒绝（415），跨站 text/plain 无法触发写操作', wrongCt.status === 415);
   const big = await rawReq('POST', `${BASE}/api/push`, { ...POST_HEADERS, 'Content-Length': String(200 * 1024) }, 'x'.repeat(200 * 1024));
   check('请求体大小上限生效：200KB 请求被拒绝（413）且服务仍可用', big.status === 413 && (await fetchJson(`${BASE}/api/health`)).status === 200, `status=${big.status}`);
@@ -442,8 +442,8 @@ const sourceFiles = ['server.mjs', 'index.html', 'config.json', 'models.json', '
   const fm = (skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
   const nm = (fm.match(/^name:\s*([a-z0-9-]+)\s*$/m) || [])[1] || '';
   const dm = (fm.match(/^description:\s*(.+)$/m) || [])[1] || '';
-  check('SKILL.md 自包含技能包基础校验（根目录、name=trace-lens、description 1–300 字符、含非官方声明）',
-    nm === 'trace-lens' && dm.length >= 1 && dm.length <= 300 && /非官方/.test(skillText) &&
+  check('SKILL.md 自包含技能包基础校验（根目录、name=trace-pane、description 1–300 字符、含非官方声明）',
+    nm === 'trace-pane' && dm.length >= 1 && dm.length <= 300 && /非官方/.test(skillText) &&
     fs.existsSync(path.resolve(__dirname, 'launch.ps1')) && fs.existsSync(path.resolve(__dirname, 'server.mjs')),
     `name=${nm} desc=${dm.length} chars`);
 }
@@ -593,9 +593,11 @@ if (fs.existsSync(CHROME)) {
       serverSrc.includes('真实余额 · 本地不可读（日志不含余额）') && serverSrc.includes('发送到首段回复的本地估算') &&
       serverSrc.includes('非豆包官方缓存时长'));
 
-    check('热路径优化与命名落地（静态）：偏好新键 traceLens.prefs.v1 + 旧键兜底只读、豆包按卡 diff、服务端目录清单事件缓存 + index.html raw/gzip 缓存 + 目录 Map 索引',
-      indexSrc.includes("var PREF_KEY = 'traceLens.prefs.v1';") && indexSrc.includes("var LEGACY_PREF_KEY = 'doubaoMonitor.prefs.v6';") &&
-      !indexSrc.includes('localStorage.setItem(LEGACY_PREF_KEY') && indexSrc.includes('function patchDoubaoInner') && indexSrc.includes('function patchHtmlInner') &&
+    check('热路径优化与命名落地（静态）：偏好新键 tracePane.prefs.v1 + 旧键兜底只读、豆包按卡 diff、服务端目录清单事件缓存 + index.html raw/gzip 缓存 + 目录 Map 索引',
+      indexSrc.includes("var PREF_KEY = 'tracePane.prefs.v1';") && indexSrc.includes("var PREV_PREF_KEY = 'traceLens.prefs.v1';") &&
+      indexSrc.includes("var LEGACY_PREF_KEY = 'doubaoMonitor.prefs.v6';") &&
+      !indexSrc.includes('localStorage.setItem(LEGACY_PREF_KEY') && !indexSrc.includes('localStorage.setItem(PREV_PREF_KEY') &&
+      indexSrc.includes('function patchDoubaoInner') && indexSrc.includes('function patchHtmlInner') &&
       serverSrc.includes('function cachedDirListing') && serverSrc.includes('FS_INDEX_FALLBACK_MS = 2000') &&
       serverSrc.includes('indexHtmlCache') && serverSrc.includes('function sendIndexHtml') && serverSrc.includes('catalogModelIndex'));
   }
@@ -609,7 +611,7 @@ if (fs.existsSync(CHROME)) {
     doubaoStart >= 0 && projectStart > doubaoStart && modelsStart > projectStart && coreStart > modelsStart && coreStart > 0);
 
   // Interactive check via Chrome DevTools Protocol: toggles, lazy panels, refresh button, details retention, wide/narrow layout.
-  const tmpUi = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-lens-ui-'));
+  const tmpUi = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-ui-'));
   const shotWide = path.join(tmpUi, 'wide.png');
   const shotNarrow = path.join(tmpUi, 'narrow.png');
   let ch = null;
@@ -775,15 +777,15 @@ if (fs.existsSync(CHROME)) {
       await ev(`!!document.querySelector('#rateCustom') && !!document.querySelector('#rateApply') && /上次快照|尚无请求统计/.test(document.querySelector('#rateStat').textContent)`),
       (po.presets || []).join(' / '));
     await ev(`document.querySelector('#ratePresets [data-ms="2000"]').click()`);
-    const after2s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,active:(document.querySelector('#ratePresets .active')||{}).textContent||'',toast:document.querySelector('#toast').textContent})`) || '{}');
+    const after2s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('tracePane.prefs.v1')||'{}').rateMs,active:(document.querySelector('#ratePresets .active')||{}).textContent||'',toast:document.querySelector('#toast').textContent})`) || '{}');
     check('采样频率：点击预设「2s」→ 胶囊变「轮询 · 2s」、prefs.rateMs=2000、active 高亮、toast 反馈',
       after2s.text === '轮询 · 2s' && after2s.prefs === 2000 && after2s.active === '2s' && /快照刷新频率已设为 2s \/ 次/.test(after2s.toast || ''), JSON.stringify(after2s));
     await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='3';document.querySelector('#rateApply').click();return 'ok';})()`);
-    const after3s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,now:document.querySelector('#rateNow').textContent})`) || '{}');
+    const after3s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('tracePane.prefs.v1')||'{}').rateMs,now:document.querySelector('#rateNow').textContent})`) || '{}');
     await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='0.1';document.querySelector('#rateApply').click();return 'ok';})()`);
-    const bad1 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
+    const bad1 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('tracePane.prefs.v1')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
     await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='9999';document.querySelector('#rateApply').click();return 'ok';})()`);
-    const bad2 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
+    const bad2 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('tracePane.prefs.v1')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
     check('采样频率：自由填写 3 秒生效并持久化；0.1 / 9999 越界被拒绝（频率与 prefs 不变，提示 0.5–3600 秒）',
       after3s.text === '轮询 · 3s' && after3s.prefs === 3000 && after3s.now === '每 3s' &&
       bad1.text === '轮询 · 3s' && bad1.prefs === 3000 && /0\.5–3600/.test(bad1.toast || '') &&
@@ -885,20 +887,33 @@ if (fs.existsSync(CHROME)) {
       narrowLoaded && narrow.innerW === 390 && narrow.scrollW <= 391 && narrow.kpiCols === 3 && narrow.tiles === 3 && narrow.usageCols === 1 && narrow.ctxFont >= 28,
       `scrollW=${narrow.scrollW} kpiCols=${narrow.kpiCols} usageCols=${narrow.usageCols} ctxFont=${narrow.ctxFont}px shot=${path.basename(shotNarrow)}`);
     // Prefs migration: with only the legacy key present, the page still restores open/rate prefs,
-    // and the next save writes the new traceLens.prefs.v1 key without deleting the legacy value.
-    await ev(`localStorage.setItem('doubaoMonitor.prefs.v6', JSON.stringify({open:['doubao','project'],hidden:[],rateMs:2000})); localStorage.removeItem('traceLens.prefs.v1'); 'ok'`);
+    // and the next save writes the new tracePane.prefs.v1 key without deleting the legacy value.
+    await ev(`localStorage.setItem('doubaoMonitor.prefs.v6', JSON.stringify({open:['doubao','project'],hidden:[],rateMs:2000})); localStorage.removeItem('tracePane.prefs.v1'); 'ok'`);
     await send('Page.navigate', { url: `${BASE}/` });
     const legacyLoaded = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000 && document.querySelector('#cat-project').classList.contains('open')`);
     await sleep(400);
-    const legacyUi = JSON.parse(await ev(`JSON.stringify({open:[...document.querySelectorAll('.cat.open')].map(c=>c.id),text:document.querySelector('#liveText').textContent,newKey:localStorage.getItem('traceLens.prefs.v1'),oldKey:!!localStorage.getItem('doubaoMonitor.prefs.v6')})`) || '{}');
+    const legacyUi = JSON.parse(await ev(`JSON.stringify({open:[...document.querySelectorAll('.cat.open')].map(c=>c.id),text:document.querySelector('#liveText').textContent,newKey:localStorage.getItem('tracePane.prefs.v1'),oldKey:!!localStorage.getItem('doubaoMonitor.prefs.v6')})`) || '{}');
     await ev(`document.querySelector('[data-cat-toggle="doubao"]').click(); 'ok'`);
     await sleep(120);
-    const migrated = JSON.parse(await ev(`JSON.stringify({newKey:JSON.parse(localStorage.getItem('traceLens.prefs.v1')||'null'),oldKey:!!localStorage.getItem('doubaoMonitor.prefs.v6')})`) || '{}');
-    check('偏好键迁移：仅旧键 doubaoMonitor.prefs.v6 存在时仍恢复展开与 2s 频率（不删除旧值）；任一设置变更后写入新键 traceLens.prefs.v1 并保留 rateMs',
+    const migrated = JSON.parse(await ev(`JSON.stringify({newKey:JSON.parse(localStorage.getItem('tracePane.prefs.v1')||'null'),oldKey:!!localStorage.getItem('doubaoMonitor.prefs.v6')})`) || '{}');
+    check('偏好键迁移：仅旧键 doubaoMonitor.prefs.v6 存在时仍恢复展开与 2s 频率（不删除旧值）；任一设置变更后写入新键 tracePane.prefs.v1 并保留 rateMs',
       legacyLoaded && legacyUi.open.includes('cat-doubao') && legacyUi.open.includes('cat-project') && legacyUi.text === '轮询 · 2s' &&
       legacyUi.newKey === null && legacyUi.oldKey === true &&
       !!migrated.newKey && migrated.newKey.rateMs === 2000 && Array.isArray(migrated.newKey.open) && migrated.oldKey === true,
       `legacy=${JSON.stringify(legacyUi)} migrated=${JSON.stringify(migrated.newKey && { rateMs: migrated.newKey.rateMs, open: migrated.newKey.open })}`);
+    // Previous-name key (trace-lens era) also remains readable as a legacy fallback.
+    await ev(`localStorage.removeItem('tracePane.prefs.v1'); localStorage.removeItem('doubaoMonitor.prefs.v6'); localStorage.setItem('traceLens.prefs.v1', JSON.stringify({open:['doubao'],hidden:[],rateMs:3000})); 'ok'`);
+    await send('Page.navigate', { url: `${BASE}/` });
+    const prevLoaded = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000`);
+    await sleep(400);
+    const prevUi = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,newKey:localStorage.getItem('tracePane.prefs.v1'),prevKey:!!localStorage.getItem('traceLens.prefs.v1')})`) || '{}');
+    await ev(`document.querySelector('[data-cat-toggle="doubao"]').click(); 'ok'`);
+    await sleep(120);
+    const prevMigrated = JSON.parse(await ev(`JSON.stringify({newKey:JSON.parse(localStorage.getItem('tracePane.prefs.v1')||'null'),prevKey:!!localStorage.getItem('traceLens.prefs.v1')})`) || '{}');
+    check('偏好键迁移：仅上一代键 traceLens.prefs.v1 存在时仍恢复 3s 频率（不删除旧值）；设置变更后写入新键 tracePane.prefs.v1',
+      prevLoaded && prevUi.text === '轮询 · 3s' && prevUi.newKey === null && prevUi.prevKey === true &&
+      !!prevMigrated.newKey && prevMigrated.newKey.rateMs === 3000 && prevMigrated.prevKey === true,
+      `prev=${JSON.stringify(prevUi)} migrated=${JSON.stringify(prevMigrated.newKey && { rateMs: prevMigrated.newKey.rateMs })}`);
     ws.close();
   } catch (e) {
     check('交互：CDP 点击测试执行', false, String(e?.stack || e));
@@ -950,7 +965,7 @@ const simpleUsage = (total, label, text) => ({
 });
 const sendLine = ({ ts, effort, model, key, cid, event }) => `info: {"eventName":"${event || 'message_send'}","meta":{"conversation_id":"${cid}","query_send_timestamp":${ts},"reasoning_effort":"${effort}","model_name":"${model}","model_item_key":"${key}","mode_type":"work_task","page_role":"mainagent"}}`;
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-lens-selftest-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-'));
 let child = null;
 try {
   fs.copyFileSync(path.join(__dirname, 'server.mjs'), path.join(tmp, 'server.mjs'));
@@ -1011,7 +1026,7 @@ try {
   ].join('\n') + '\n');
   child = spawn(process.execPath, [path.join(tmp, 'server.mjs')], {
     cwd: tmp, windowsHide: true, stdio: 'ignore',
-    env: { ...process.env, TRACE_LENS_PORT: String(port), TRACE_LENS_REPO: cfg.repo, DOUBAO_SESSIONS_DIR: sessionsRoot,
+    env: { ...process.env, TRACE_PANE_PORT: String(port), TRACE_PANE_REPO: cfg.repo, DOUBAO_SESSIONS_DIR: sessionsRoot,
       DOUBAO_LOCAL_STORAGE_DIR: lsRoot, DOUBAO_FRONTEND_LOG_DIR: logRoot, DOUBAO_CATALOG_FIXTURE: fixtureFile },
   });
   const tBase = `http://127.0.0.1:${port}`;
@@ -1034,7 +1049,7 @@ try {
     const idx3 = await fetch(`${tBase}/`, { headers: { 'Accept-Encoding': 'identity' } });
     const html3 = await idx3.text();
     check('隔离实例：index.html 修改后无需重启即生效（缓存键随 stat 变化失效），gzip 与明文响应均返回新内容',
-      idx1.status === 200 && idx1.headers.get('content-encoding') === 'gzip' && html1.includes('Trace Lens') && !html1.includes('hot-reload-probe') &&
+      idx1.status === 200 && idx1.headers.get('content-encoding') === 'gzip' && html1.includes('Trace Pane') && !html1.includes('hot-reload-probe') &&
       idx2.status === 200 && idx2.headers.get('content-encoding') === 'gzip' && html2.includes('hot-reload-probe') &&
       idx3.status === 200 && (idx3.headers.get('content-encoding') || 'identity') === 'identity' && html3.includes('hot-reload-probe') &&
       idx3.headers.get('vary') === 'Accept-Encoding' && idx3.headers.get('cache-control') === 'no-store',
@@ -1231,12 +1246,12 @@ try {
     // ---- push / handoff
     const push = spawnSync(process.execPath, [
       path.join(tmp, 'report.mjs'), '--task', '自检任务', '--progress', '42', '--stage', '预热', '--status', 'running',
-    ], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_LENS_PORT: String(port) } });
+    ], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_PANE_PORT: String(port) } });
     const pushed = await fetchJson(`${tBase}/api/snapshot`);
     const task = (pushed.json?.tasks || []).find((t) => t.task === '自检任务');
     check('report.mjs 推送进度到 /api/push', push.status === 0 && task && task.progress === 42 && task.status === 'running',
       `exit=${push.status} task=${task ? `${task.task} ${task.progress}% ${task.stage}` : 'missing'}`);
-    spawnSync(process.execPath, [path.join(tmp, 'report.mjs'), '--clear'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_LENS_PORT: String(port) } });
+    spawnSync(process.execPath, [path.join(tmp, 'report.mjs'), '--clear'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_PANE_PORT: String(port) } });
     const cleared = await fetchJson(`${tBase}/api/snapshot`);
     check('report.mjs --clear 清空任务', (cleared.json?.tasks || []).length === 0);
     const badCfg = await fetchJson(`${tBase}/api/cache/config`, { method: 'POST', headers: POST_HEADERS, body: '{bad' });
@@ -1451,7 +1466,7 @@ try {
 
 // ---------------------------------------------------------------- 9. Isolated server B: real launcher IndexedDB copy (live source + failure + recovery)
 section('隔离实例 B：真实启动器 IndexedDB 副本 → 纯 Node 实时解析 / 失败保留 / 恢复');
-const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-lens-selftest-idb-'));
+const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-idb-'));
 let childB = null;
 try {
   const idbCopy = path.join(tmpB, 'idb-copy');
@@ -1476,7 +1491,7 @@ try {
     fs.mkdirSync(empty, { recursive: true });
     childB = spawn(process.execPath, [path.join(tmpB, 'server.mjs')], {
       cwd: tmpB, windowsHide: true, stdio: 'ignore',
-      env: { ...process.env, TRACE_LENS_PORT: String(portB), TRACE_LENS_REPO: cfgB.repo, DOUBAO_SESSIONS_DIR: empty,
+      env: { ...process.env, TRACE_PANE_PORT: String(portB), TRACE_PANE_REPO: cfgB.repo, DOUBAO_SESSIONS_DIR: empty,
         DOUBAO_LOCAL_STORAGE_DIR: empty, DOUBAO_FRONTEND_LOG_DIR: empty, DOUBAO_LAUNCHER_IDB_DIR: idbCopy },
     });
     const bBase = `http://127.0.0.1:${portB}`;
@@ -1556,7 +1571,7 @@ try {
 
 // ---------------------------------------------------------------- 10. Optional port fallback / discovery
 section('可选端口顺延：端口占用时不误认其他服务、run/server.port 发现与 report/launch 复用');
-const tmpC = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-lens-selftest-port-'));
+const tmpC = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-port-'));
 let childC = null;
 let dummyC = null;
 try {
@@ -1599,7 +1614,7 @@ try {
     } catch (e) { attemptErr = `dummy 监听 ${basePort} 失败：${e?.message || e}`; dummyC = null; continue; }
     cfgC.port = basePort;
     fs.writeFileSync(path.join(tmpC, 'config.json'), JSON.stringify(cfgC, null, 2));
-    baseEnvC = { ...process.env, TRACE_LENS_PORT: String(basePort), TRACE_LENS_PORT_AUTO: '',
+    baseEnvC = { ...process.env, TRACE_PANE_PORT: String(basePort), TRACE_PANE_PORT_AUTO: '',
       DOUBAO_SESSIONS_DIR: emptyC, DOUBAO_LOCAL_STORAGE_DIR: emptyC, DOUBAO_FRONTEND_LOG_DIR: emptyC, DOUBAO_LAUNCHER_IDB_DIR: emptyC };
     childC = spawn(process.execPath, [path.join(tmpC, 'server.mjs')], { cwd: tmpC, windowsHide: true, stdio: 'ignore', env: baseEnvC });
     actualPort = basePort + 1;
@@ -1617,24 +1632,24 @@ try {
   }
   try { portInfoC = JSON.parse(fs.readFileSync(path.join(tmpC, 'run', 'server.port'), 'utf8')); } catch {}
   check('端口被非本工具服务占用（即使返回 ok:true）→ 自动顺延到下一端口并写入 run/server.port',
-    upC && hC?.ok === true && hC?.service === 'trace-lens' && hC?.port === actualPort &&
+    upC && hC?.ok === true && hC?.service === 'trace-pane' && hC?.port === actualPort &&
     portInfoC?.port === actualPort && portInfoC?.basePort === basePort && portInfoC?.pid === childC.pid &&
     portInfoC?.url === cBase,
     `base=${basePort} → actual=${hC?.port ?? '—'} · filePort=${portInfoC?.port ?? '—'} · pid=${portInfoC?.pid ?? '—'}${upC ? '' : ' · ' + attemptErr}`);
 
   const reportRes = spawnSync(process.execPath, [path.join(tmpC, 'report.mjs'), '--task', '端口发现自检', '--progress', '17', '--status', 'running'], {
-    encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_LENS_PORT: '', TRACE_LENS_PORT_AUTO: '' },
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_PANE_PORT: '', TRACE_PANE_PORT_AUTO: '' },
   });
   const snapC = await fetchJson(`${cBase}/api/snapshot`);
   const taskC = (snapC.json?.tasks || []).find((t) => t.task === '端口发现自检');
   check('report.mjs 在自动顺延模式下读取 run/server.port 推送任务', reportRes.status === 0 && taskC && taskC.progress === 17,
     `exit=${reportRes.status} task=${taskC ? `${taskC.progress}%` : 'missing'}`);
-  spawnSync(process.execPath, [path.join(tmpC, 'report.mjs'), '--clear'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_LENS_PORT: '', TRACE_LENS_PORT_AUTO: '' } });
+  spawnSync(process.execPath, [path.join(tmpC, 'report.mjs'), '--clear'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TRACE_PANE_PORT: '', TRACE_PANE_PORT_AUTO: '' } });
 
   const psExe = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
   if (psExe && fs.existsSync(psExe)) {
     const launchRes = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(tmpC, 'launch.ps1')], {
-      encoding: 'utf8', timeout: 10000, env: { ...process.env, TRACE_LENS_PORT: '', TRACE_LENS_PORT_AUTO: '' },
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, TRACE_PANE_PORT: '', TRACE_PANE_PORT_AUTO: '' },
     });
     check('launch.ps1 识别 run/server.port 中的已运行实例并输出实际端口（不重复启动）',
       launchRes.status === 0 && new RegExp(`MONITOR_ALREADY_RUNNING http://127\\.0\\.0\\.1:${actualPort}(?:\\s|$)`).test(launchRes.stdout || ''),
@@ -1644,14 +1659,14 @@ try {
   }
 
   const dupRes = spawnSync(process.execPath, [path.join(tmpC, 'server.mjs')], {
-    encoding: 'utf8', timeout: 5000, env: { ...baseEnvC, TRACE_LENS_PORT_AUTO: '1' },
+    encoding: 'utf8', timeout: 5000, env: { ...baseEnvC, TRACE_PANE_PORT_AUTO: '1' },
   });
   check('server.mjs 发现目标端口/顺延端口已有同工具实例时退出 0，不重复启动共享 state 的第二实例',
     dupRes.status === 0 && new RegExp(`already running at http://127\\.0\\.0\\.1:${actualPort}`).test(dupRes.stdout || ''),
     `exit=${dupRes.status} out=${shortText(String(dupRes.stdout || dupRes.stderr || '').trim(), 90)}`);
 
   const failFast = spawnSync(process.execPath, [path.join(tmpC, 'server.mjs')], {
-    encoding: 'utf8', timeout: 5000, env: { ...baseEnvC, TRACE_LENS_PORT_AUTO: '0' },
+    encoding: 'utf8', timeout: 5000, env: { ...baseEnvC, TRACE_PANE_PORT_AUTO: '0' },
   });
   check('显式关闭自动顺延（portAutoIncrement/环境变量=0）时端口被占用仍快速失败并退出 2',
     failFast.status === 2 && new RegExp(`port ${basePort} already in use`).test(failFast.stderr || ''),

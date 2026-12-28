@@ -17,11 +17,11 @@ if (Test-Path -LiteralPath $cfgPath) {
     if ($cfg.PSObject.Properties.Name -contains 'portAutoIncrement' -and $cfg.portAutoIncrement -eq $true) { $cfgAuto = $true }
   } catch {}
 }
-$envPortSet = [bool]$env:TRACE_LENS_PORT
-if ($envPortSet) { $port = [int]$env:TRACE_LENS_PORT }
+$envPortSet = [bool]$env:TRACE_PANE_PORT
+if ($envPortSet) { $port = [int]$env:TRACE_PANE_PORT }
 $auto = $cfgAuto
-if ($null -ne $env:TRACE_LENS_PORT_AUTO -and "$env:TRACE_LENS_PORT_AUTO".Length -gt 0) {
-  $auto = @('1', 'true', 'yes', 'on') -contains "$env:TRACE_LENS_PORT_AUTO".Trim().ToLower()
+if ($null -ne $env:TRACE_PANE_PORT_AUTO -and "$env:TRACE_PANE_PORT_AUTO".Length -gt 0) {
+  $auto = @('1', 'true', 'yes', 'on') -contains "$env:TRACE_PANE_PORT_AUTO".Trim().ToLower()
 }
 $portFile = Join-Path $dir 'run\server.port'
 
@@ -29,7 +29,7 @@ function Test-MonitorHealth([int]$p) {
   if ($p -le 0 -or $p -gt 65535) { return $false }
   try {
     $r = Invoke-RestMethod -Uri "http://127.0.0.1:$p/api/health" -TimeoutSec 1
-    return ($r.ok -eq $true -and $r.service -eq 'trace-lens')
+    return ($r.ok -eq $true -and $r.service -eq 'trace-pane')
   } catch { return $false }
 }
 

@@ -8,7 +8,7 @@ if (-not (Test-Path -LiteralPath $launch)) { throw "launch.ps1 not found: $launc
 
 $startup = [Environment]::GetFolderPath('Startup')
 if (-not $startup -or -not (Test-Path -LiteralPath $startup)) { throw 'Windows Startup folder not found' }
-$lnkPath = Join-Path $startup 'Trace Lens.lnk'
+$lnkPath = Join-Path $startup 'Trace Pane.lnk'
 
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($lnkPath)
@@ -16,7 +16,7 @@ $sc.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powe
 $sc.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launch`""
 $sc.WorkingDirectory = $dir
 $sc.WindowStyle = 7
-$sc.Description = 'Start Trace Lens local dashboard at logon'
+$sc.Description = 'Start Trace Pane local dashboard at logon'
 $sc.Save()
 
 & $launch

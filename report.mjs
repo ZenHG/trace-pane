@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Push custom task progress into the Trace Lens dashboard. */
+/** Push custom task progress into the Trace Pane dashboard. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,18 +12,18 @@ try {
   cfgPort = Number(cfg.port) || cfgPort;
   cfgAuto = cfg.portAutoIncrement === true;
 } catch {}
-const autoEnv = process.env.TRACE_LENS_PORT_AUTO;
+const autoEnv = process.env.TRACE_PANE_PORT_AUTO;
 const autoPort = autoEnv !== undefined && String(autoEnv).length
   ? /^(1|true|yes|on)$/i.test(String(autoEnv).trim())
   : cfgAuto;
 let port = cfgPort;
-if (autoPort && !process.env.TRACE_LENS_PORT) {
+if (autoPort && !process.env.TRACE_PANE_PORT) {
   try {
     const info = JSON.parse(fs.readFileSync(path.join(__dirname, 'run', 'server.port'), 'utf8'));
     if (Number(info.port) > 0) port = Number(info.port);
   } catch {}
 }
-if (process.env.TRACE_LENS_PORT) port = Number(process.env.TRACE_LENS_PORT);
+if (process.env.TRACE_PANE_PORT) port = Number(process.env.TRACE_PANE_PORT);
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf('--' + name); return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined; };
@@ -49,13 +49,13 @@ else {
 
 try {
   const r = await fetch(`http://127.0.0.1:${port}/api/push`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Lens': '1' }, body: JSON.stringify(payload),
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Pane': '1' }, body: JSON.stringify(payload),
   });
   const j = await r.json();
   console.log(JSON.stringify(j));
   // 不调用 process.exit()：让 stdout 管道自然 flush，避免 Windows 下子进程被父进程同步读取时偶发异常退出码
   process.exitCode = j.ok ? 0 : 1;
 } catch (e) {
-  console.error('trace-lens not reachable: ' + (e.message || e));
+  console.error('trace-pane not reachable: ' + (e.message || e));
   process.exitCode = 1;
 }

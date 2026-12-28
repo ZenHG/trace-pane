@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Offline open-source hygiene gate for Trace Lens.
+ * Offline open-source hygiene gate for Trace Pane.
  * Zero dependencies; run with `node hygiene.mjs` or `npm run hygiene`.
  */
 import fs from 'node:fs';
@@ -76,8 +76,8 @@ const fm = fmMatch ? fmMatch[1] : '';
 const nameMatch = fm.match(/^name:\s*(.+)$/m);
 const descMatch = fm.match(/^description:\s*(.+)$/m);
 const desc = descMatch ? descMatch[1].trim() : '';
-check('SKILL.md frontmatter name=trace-lens and description 1–300 chars',
-  nameMatch?.[1]?.trim() === 'trace-lens' && desc.length >= 1 && desc.length <= 300,
+check('SKILL.md frontmatter name=trace-pane and description 1–300 chars',
+  nameMatch?.[1]?.trim() === 'trace-pane' && desc.length >= 1 && desc.length <= 300,
   `name=${nameMatch?.[1]?.trim() || '—'} descriptionLen=${desc.length}`);
 check('SKILL.md includes unofficial notice', /非官方/.test(skillText) && /未获.*授权|无关联/.test(skillText));
 
@@ -92,7 +92,7 @@ check('README.en.md contains English quick-start, port, security, and hygiene se
   ['## Quick start', '### Port selection and conflicts', '## Security and privacy', '## Release and open-source hygiene', '## Self-test'].every((h) => readmeEn.includes(h)));
 check('README documents default fixed port plus optional bounded port fallback and run/server.port discovery',
   readmeZh.includes('不会自动顺延') && /does not auto-increment|does not auto-shift/i.test(readmeEn) &&
-  readmeZh.includes('TRACE_LENS_PORT') && readmeEn.includes('TRACE_LENS_PORT') &&
+  readmeZh.includes('TRACE_PANE_PORT') && readmeEn.includes('TRACE_PANE_PORT') &&
   readmeZh.includes('portAutoIncrement') && readmeEn.includes('portAutoIncrement') &&
   readmeZh.includes('run\\server.port') && readmeEn.includes('run\\server.port'));
 
@@ -157,7 +157,7 @@ check('Issue/PR templates exist and capture privacy, test, version, and estimate
   /npm run check/.test(prTpl) && /npm run hygiene/.test(prTpl) && /selftest\.mjs/.test(prTpl) &&
   /V0\.1/.test(prTpl) && /estimate|估算/i.test(prTpl) && /16 flat files/.test(prTpl));
 check('LICENSE placeholder attribution is explicitly flagged for replacement before public distribution',
-  /trace-lens contributors/.test(licenseText) && /placeholder/i.test(licensingText) && /占位/.test(manifest) &&
+  /trace-pane contributors/.test(licenseText) && /placeholder/i.test(licensingText) && /占位/.test(manifest) &&
   /must replace it before public distribution/i.test(licensingText));
 check('CONTRIBUTING and SECURITY describe remote/private reporting without fabricated URLs',
   !/https?:\/\/(?:github\.com|gitlab\.com|gitee\.com)/i.test(contributingText + securityText) &&

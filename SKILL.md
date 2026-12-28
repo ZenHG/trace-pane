@@ -1,12 +1,12 @@
 ---
-name: trace-lens
-description: 启动、停止或查看本地会话观测台（Trace Lens，V0.1），适配豆包桌面端：上下文双轨、当前模型与发送记录采样（前端日志）、思考强度、真实额度消耗、模型目录保鲜、热缓存参考与自动保温、工程与硬件按需采样。用于查看豆包会话用量、模型、额度、缓存或启停与自检本地看板；非官方独立工具。
+name: trace-pane
+description: 启动、停止或查看本地会话观测台（Trace Pane，V0.1），适配豆包桌面端：上下文双轨、当前模型与发送记录采样（前端日志）、思考强度、真实额度消耗、模型目录保鲜、热缓存参考与自动保温、工程与硬件按需采样。用于查看豆包会话用量、模型、额度、缓存或启停与自检本地看板；非官方独立工具。
 metadata:
   display_name: 本地会话观测台
   display_description: 零依赖本地只读看板：上下文双轨、模型、额度、缓存与资源占用。
 ---
 
-# 本地会话观测台（Trace Lens · V0.1）
+# 本地会话观测台（Trace Pane · V0.1）
 
 独立第三方本地工具，适配豆包桌面端；**非官方产品，与字节跳动及豆包官方无关联，未获官方授权或认可**。产品名与仓库名保持中性，不使用豆包/Doubao 作为产品名、仓库名或 LOGO/图标；“豆包”仅用于客观说明兼容的桌面端对象与本地数据来源。
 
@@ -14,20 +14,20 @@ metadata:
 
 ## 路径定位
 
-优先用环境变量 `TRACE_LENS_HOME`；否则按顺序探测本机常见位置。若本技能被安装在其它目录，直接把 `$mon` 设为**包含本 SKILL.md 的目录**即可。
+优先用环境变量 `TRACE_PANE_HOME`；否则按顺序探测本机常见位置。若本技能被安装在其它目录，直接把 `$mon` 设为**包含本 SKILL.md 的目录**即可。
 
 ```powershell
 # 豆包工作 PowerShell 可能不继承系统 PATH，先合并注册表 PATH
 $env:PATH = ((@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) | Where-Object { $_ }) -join ';') + ';' + $env:PATH
 
-$mon = $env:TRACE_LENS_HOME
+$mon = $env:TRACE_PANE_HOME
 if (-not $mon) {
-  foreach ($c in @('H:\trace-lens', (Join-Path $env:USERPROFILE 'trace-lens'), "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-lens", "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\user_skills\trace-lens")) {
+  foreach ($c in @('H:\trace-pane', (Join-Path $env:USERPROFILE 'trace-pane'), "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane", "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\user_skills\trace-pane")) {
     $hit = Get-ChildItem -Path $c -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'launch.ps1') } | Select-Object -First 1
     if ($hit) { $mon = $hit.FullName; break }
   }
 }
-if (-not $mon) { throw '未定位到本地会话观测台目录：请设置 TRACE_LENS_HOME 或把 $mon 设为包含本 SKILL.md 的目录' }
+if (-not $mon) { throw '未定位到本地会话观测台目录：请设置 TRACE_PANE_HOME 或把 $mon 设为包含本 SKILL.md 的目录' }
 ```
 
 ## 何时使用
@@ -51,9 +51,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\install-autostart.ps1"
 node "$mon\selftest.mjs"
 ```
 
-- `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`；若已有本工具实例则输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`。默认端口 47831 被占用时默认快速失败并写 `logs\server.err.log`；在 `config.json` 设 `portAutoIncrement: true`（或 `TRACE_LENS_PORT_AUTO=1`）可让 `server.mjs` 有界顺延并写 `run\server.port`，`launch.ps1` / `report.mjs` 会自动发现实际端口。可选手动设置 `TRACE_LENS_PORT` 覆盖端口；自动探测 node（可用 `NODE_EXE` 覆盖）。
+- `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`；若已有本工具实例则输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`。默认端口 47831 被占用时默认快速失败并写 `logs\server.err.log`；在 `config.json` 设 `portAutoIncrement: true`（或 `TRACE_PANE_PORT_AUTO=1`）可让 `server.mjs` 有界顺延并写 `run\server.port`，`launch.ps1` / `report.mjs` 会自动发现实际端口。可选手动设置 `TRACE_PANE_PORT` 覆盖端口；自动探测 node（可用 `NODE_EXE` 覆盖）。
 - 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`。
-- `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击（含 `index.html` 热重载、`fs.watch` 目录失效、按卡 DOM 复用与偏好键迁移）；隔离目录全部在系统临时目录 `trace-lens-*` 并在 `finally` 删除。CI 仅运行离线 `check`/`hygiene`，自检需在本机 Windows 环境执行。
+- `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击（含 `index.html` 热重载、`fs.watch` 目录失效、按卡 DOM 复用与偏好键迁移）；隔离目录全部在系统临时目录 `trace-pane-*` 并在 `finally` 删除。CI 仅运行离线 `check`/`hygiene`，自检需在本机 Windows 环境执行。
 
 ## 四个分类（全部可点击开合）
 
@@ -72,7 +72,7 @@ node "$mon\selftest.mjs"
 - **自动保温**：默认关闭；开启后会在本机 shell 执行用户填写的命令（15s 超时、带冷却/上限）。不是沙箱，只填信任的命令；商店/公开上架版建议不启用。
 - **模型目录**：纯 Node 只读解析豆包启动器 IndexedDB；签名 + TTL 保鲜，失败保留上次有效目录并标 stale，从未成功才退回内置基线。
 - **隐私**：默认快照、`/api/health`、摘要与目录来源不输出本机用户名、Profile 目录、仓库绝对路径；按需工程栏进程命令行统一脱敏为 `…\文件名`。
-- **本地缓存与偏好（不改变口径）**：Local Storage 与前端日志目录清单由 `fs.watch` 事件失效并在最坏 2 秒兜底重扫，文件内容按 `size:mtime` 与偏移增量读取；`index.html` raw/gzip 按 stat 缓存且修改后刷新即生效；浏览器偏好新键 `traceLens.prefs.v1`（只读兼容旧键 `doubaoMonitor.prefs.v6`）；豆包栏按卡 diff 渲染，仅替换变化的卡片。上下文真值仍是本地不可读，主数字仍是带 `≈` 的本地重建估算，不是服务端数值。
+- **本地缓存与偏好（不改变口径）**：Local Storage 与前端日志目录清单由 `fs.watch` 事件失效并在最坏 2 秒兜底重扫，文件内容按 `size:mtime` 与偏移增量读取；`index.html` raw/gzip 按 stat 缓存且修改后刷新即生效；浏览器偏好新键 `tracePane.prefs.v1`（只读兼容上一代键 `traceLens.prefs.v1` 与更早的 `doubaoMonitor.prefs.v6`）；豆包栏按卡 diff 渲染，仅替换变化的卡片。上下文真值仍是本地不可读，主数字仍是带 `≈` 的本地重建估算，不是服务端数值。
 
 ## HTTP 接口速查
 
@@ -81,7 +81,7 @@ node "$mon\selftest.mjs"
 - `POST /api/catalog/refresh`（body `{"force":true}`）
 - `POST /api/push`（推送任务进度）
 - `POST /api/cache/config`（热缓存参考 TTL、预警、自动保温）
-- **写接口门禁**：仅回环 `Host`、同源 `Origin/Referer`、无跨站 `Sec-Fetch-Site`，必须带 `X-Trace-Lens: 1` 与 `Content-Type: application/json`；`OPTIONS` 405，无 CORS 头，请求体上限 64KB。
+- **写接口门禁**：仅回环 `Host`、同源 `Origin/Referer`、无跨站 `Sec-Fetch-Site`，必须带 `X-Trace-Pane: 1` 与 `Content-Type: application/json`；`OPTIONS` 405，无 CORS 头，请求体上限 64KB。
 
 ## 推送任务进度（示例）
 
