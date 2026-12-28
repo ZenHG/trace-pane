@@ -24,6 +24,7 @@ screenshots/
 dist/
 
 # Editor / OS noise
+.workbuddy-ai/
 .DS_Store
 Thumbs.db
 .idea/

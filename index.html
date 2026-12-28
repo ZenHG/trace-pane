@@ -739,13 +739,13 @@ function summaryHtml(c, snap) {
         '<div class="row"><span>自动保温</span><b>' + esc(autoHint) + '</b></div>' +
         '<div class="row"><span>上次保温</span><b>' + esc(lastWarm) + '</b></div>' +
         '<div class="row"><span>口径</span><b>参考 TTL 为本地经验值（非豆包官方缓存时长），状态仅作提前预警参考</b></div>' +
-        '<div class="row"><span>命令边界</span><b>自动保温命令会在本机 shell 执行，仅填写你信任的命令；不需要时保持关闭</b></div>' +
+        '<div class="row"><span>命令边界</span><b>自动保温以无 shell 方式执行单个本机可执行文件与参数，不支持管道/链式语法；仅填写你信任的命令，不需要时保持关闭</b></div>' +
       '</div>' +
       '<div class="cache-cfg"><label>参考 TTL <input type="number" inputmode="numeric" min="15" max="3600" step="15" data-cache-ttl value="' + esc(cw.ttlSec) + '"> 秒</label>' +
         '<label>提前预警 <input type="number" inputmode="numeric" min="5" max="' + esc(cw.ttlSec) + '" step="1" data-cache-warn value="' + esc(cw.warnBeforeSec) + '"> 秒</label>' +
         '<span class="cache-presets">' + presets + '</span>' +
         '<button class="ghost-btn small" type="button" data-action="cache-ttl-save">保存参考热窗</button></div>' +
-      '<div class="cache-cmd-row"><input class="cache-cmd" type="text" data-cache-cmd placeholder="自动保温命令（支持 {project} / {remaining}，remaining 为参考余量估算；留空仅告警；将在本机 shell 执行，仅填信任的命令）" value="' + esc(cw.command || '') + '"><button class="ghost-btn small" type="button" data-action="cache-cmd-save">保存命令</button></div>' +
+      '<div class="cache-cmd-row"><input class="cache-cmd" type="text" data-cache-cmd placeholder="保温命令（单个可执行文件与参数，支持 {project} / {remaining}；不使用 shell，不支持 | & ; > < $ `；留空仅告警）" value="' + esc(cw.command || '') + '"' + (cw.disabledByEnv ? ' disabled' : '') + '><button class="ghost-btn small" type="button" data-action="cache-cmd-save"' + (cw.disabledByEnv ? ' disabled' : '') + '>保存命令</button></div>' +
       '<div class="note">' + esc(cw.note || '') + '</div>' +
     '</section>';
   }
@@ -1441,7 +1441,7 @@ function doubaoBodyParts(snap) {
         '<label class="switch"><input type="checkbox" data-pref="open" data-id="' + esc(c.id) + '"' + (open ? ' checked' : '') + (hidden ? ' disabled' : '') + '><span>展开</span></label></div></div>';
     }
     var html = '<div class="drawer-group"><div class="dg-title">分类开关 <span>所有大栏均可点击展开/收起；展开才读取，收起即停</span></div>' + state.cats.map(item).join('') + '</div>';
-    html += '<div class="drawer-group"><div class="dg-title">热缓存与自动保温</div><div class="note" style="margin:0">首卡「热缓存守卫」可调整<b>参考 TTL</b>（本地经验值，默认 180s，非豆包官方缓存时长）与提前预警秒数；状态为按参考 TTL 推算的模糊估算（热 / 温 / 可能将冷 / 可能已冷），仅作提前预警参考。自动保温在“可能将冷 / 可能已冷”时，<b>通过本机 shell 执行你填写的保温命令</b>（支持 <code>{project}</code>、<code>{remaining}</code> 占位符），并受冷却时间、每会话上限约束。安全边界：仅填写你信任的本机命令，不要粘贴来自网页、聊天或其他不可信来源的命令；不需要自动保温时保持关闭并清空命令。未配置命令时只告警。</div></div>';
+    html += '<div class="drawer-group"><div class="dg-title">热缓存与自动保温</div><div class="note" style="margin:0">首卡「热缓存守卫」可调整<b>参考 TTL</b>（本地经验值，默认 180s，非豆包官方缓存时长）与提前预警秒数；状态为按参考 TTL 推算的模糊估算（热 / 温 / 可能将冷 / 可能已冷），仅作提前预警参考。自动保温在“可能将冷 / 可能已冷”时，<b>以无 shell 方式执行单个本机可执行文件与参数</b>（支持 <code>{project}</code>、<code>{remaining}</code> 占位符，不支持管道/链式 shell 语法），并受冷却时间、每会话上限约束。安全边界：仅填写你信任的本机命令，不要粘贴来自网页、聊天或其他不可信来源的命令；设置 <code>TRACE_PANE_DISABLE_KEEP_WARM=1</code> 可硬性禁用。不需要自动保温时保持关闭并清空命令；未配置命令时只告警。</div></div>';
     body.innerHTML = html;
   }
 

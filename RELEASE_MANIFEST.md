@@ -68,7 +68,7 @@
 
 1. **发布路径**：本地开源工具 + 自包含自定义技能（中性名称 + 非官方声明）；公开商店上架需企业资质与 Remote MCP 等要求，暂不走商店提审。
 2. **版本号**：当前完全定稿为 **V0.1**；正式发布后的更新再递增版本号。
-3. **自动保温命令**：保留该功能但默认关闭，界面/文档有「本机 shell 执行、非沙箱」提示与同源/自定义头门禁；公开商店版本若制作，应移除或改为白名单模板。
+3. **自动保温命令**：保留该功能但默认关闭，以无 shell 方式执行单个可执行文件与参数（拒绝 `| & ; > < $ \``），界面/文档有「非沙箱」提示、同源/自定义头门禁与 `TRACE_PANE_DISABLE_KEEP_WARM=1` 硬开关；公开商店版本若制作，应移除或改为白名单模板。
 4. **`LICENSE` 版权主体**：保留中性集体署名 `trace-pane contributors`，不主张个人独占；`THIRD_PARTY_NOTICES.md` 声明第三方权利与署名/移除渠道，不编造具体来源。
 5. **公开仓库地址 / Issues**：https://github.com/ZenHG/trace-pane（默认分支 `main`，已启用 Issues 与 Private vulnerability reporting）；`.github/ISSUE_TEMPLATE/config.yml` 不预填外部链接，入口见 `CONTRIBUTING.md` 与 `SECURITY.md`。
 6. **快速打开**：通过 `install-autostart.ps1` 让服务登录后常驻；豆包内使用右侧标签页（按会话恢复）或把本技能加入个人工作台作为固定入口。

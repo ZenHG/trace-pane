@@ -2485,10 +2485,29 @@ async function ensureProjectSample() {
 const CACHE_CONFIG_PATH = path.join(STATE_DIR, 'cache-watch.json');
 const CACHE_STATE_PATH = path.join(STATE_DIR, 'cache-watch-state.json');
 const CACHE_DEFAULTS = { enabled: true, ttlSec: 180, warnBeforeSec: 45, autoKeepWarm: false, cooldownSec: 60, maxPerSession: 3, command: '', commandTimeoutSec: 15 };
+const KEEP_WARM_DISABLED = process.env.TRACE_PANE_DISABLE_KEEP_WARM === '1';
+function parseWarmArgv(cmd) {
+  const argv = [];
+  let cur = '', quote = null, hasToken = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === '\\' && quote === '"' && cmd[i + 1] === '"') cur += cmd[++i];
+      else cur += c;
+    } else if (c === '"' || c === "'") { quote = c; hasToken = true; }
+    else if (/\s/.test(c)) { if (hasToken) { argv.push(cur); cur = ''; hasToken = false; } }
+    else if ('|&;<>$`'.includes(c)) return null;
+    else { cur += c; hasToken = true; }
+  }
+  if (quote || hasToken) argv.push(cur);
+  return argv.length ? argv : null;
+}
 function sanitizeCacheCfg(src) {
   const o = { ...CACHE_DEFAULTS, ...(src && typeof src === 'object' ? src : {}) };
   o.enabled = o.enabled !== false;
-  o.autoKeepWarm = o.autoKeepWarm === true;
+  o.autoKeepWarm = !KEEP_WARM_DISABLED && o.autoKeepWarm === true;
+  if (KEEP_WARM_DISABLED) o.command = '';
   o.ttlSec = clamp(Math.round(Number(o.ttlSec) || 180), 15, 3600);
   o.warnBeforeSec = clamp(Math.round(Number(o.warnBeforeSec) || 45), 5, o.ttlSec);
   o.cooldownSec = clamp(Math.round(Number(o.cooldownSec) || 60), 5, 3600);
@@ -2569,8 +2588,17 @@ function runWarmCommand(info) {
     const cmd = String(cacheWatchCfg.command)
       .replaceAll('{project}', REPO)
       .replaceAll('{remaining}', String(Math.round(info.remainingSec ?? 0)));
+    const argv = parseWarmArgv(cmd);
+    if (!argv) {
+      cacheWatchState.warming = false;
+      cacheWatchState.lastWarmResult = { ok: false, at: Date.now(), message: '已拒绝：仅支持单个可执行文件与参数，不支持 shell 语法', attempt: n };
+      addEvent('cache', '自动保温已拒绝：命令含 shell 元字符或引号未闭合');
+      persistCacheWatchState();
+      resolve();
+      return;
+    }
     addEvent('cache', `自动保温触发（${n}/${cacheWatchCfg.maxPerSession}）· 参考状态「${info.label}」· 参考余量约 ${Math.round(info.remainingSec ?? 0)}s（估算）`);
-    exec(cmd, { shell: true, timeout: cacheWatchCfg.commandTimeoutSec * 1000, windowsHide: true, maxBuffer: 256 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+    execFile(argv[0], argv.slice(1), { timeout: cacheWatchCfg.commandTimeoutSec * 1000, windowsHide: true, maxBuffer: 256 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       const ok = !err;
       const detail = String(ok ? (stdout || 'ok') : (stderr || err.message || 'failed')).trim().slice(0, 180);
       cacheWatchState.warming = false;
@@ -2625,6 +2653,7 @@ function buildCacheWatchSnapshot(now = Date.now(), phaseOverride) {
     estimated: true,
     enabled: cacheWatchCfg.enabled,
     autoKeepWarm: cacheWatchCfg.autoKeepWarm,
+    disabledByEnv: KEEP_WARM_DISABLED,
     configured: !!cacheWatchCfg.command,
     cooldownSec: cacheWatchCfg.cooldownSec,
     maxPerSession: cacheWatchCfg.maxPerSession,
@@ -2874,6 +2903,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && u.pathname === '/api/cache/config') {
       const payload = await readJsonObjectBody(req);
+      if (KEEP_WARM_DISABLED && (payload.autoKeepWarm !== undefined || payload.command !== undefined)) {
+        sendJson(res, 403, { ok: false, error: '自动保温已由 TRACE_PANE_DISABLE_KEEP_WARM=1 禁用' });
+        return;
+      }
+      if (typeof payload.command === 'string' && payload.command.trim() && !parseWarmArgv(payload.command)) {
+        sendJson(res, 400, { ok: false, error: '保温命令仅支持单个可执行文件与参数，不支持 shell 元字符（| & ; > < $ `）' });
+        return;
+      }
       cacheWatchCfg = sanitizeCacheCfg({ ...cacheWatchCfg, ...payload });
       persistCacheWatchConfig();
       addEvent('cache', `热缓存守卫配置更新 · 自动保温 ${cacheWatchCfg.autoKeepWarm ? '开启' : '关闭'}`);

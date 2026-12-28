@@ -86,3 +86,9 @@
 - 版权口径定为**中性集体署名 `trace-pane contributors` + `THIRD_PARTY_NOTICES.md` 第三方权利声明**：不主张独占，不编造具体第三方来源，提供署名/移除联系渠道；MIT 仅覆盖本仓库原创贡献。`LICENSE`、`LICENSING.md`、`README.md`、`README.en.md`、`SECURITY.md`、`CONTRIBUTING.md`、`RELEASE_MANIFEST.md`、`package.json` 与 `hygiene.mjs` 同步真实仓库 URL 和该口径。
 - `hygiene.mjs` 增补 `THIRD_PARTY_NOTICES.md` 清单项，将版权栅格改为校验中性署名与第三方声明，并将安全/贡献文档的 URL 检查改为「只允许已核实的真实仓库 URL」；治理文件数 13 → 14。
 - 本轮实测：`npm run check` 通过；`npm run hygiene` 27 passed / 0 failed；`node selftest.mjs` 158 passed / 1 failed（失败项为「进程命令行脱敏」探针进程未出现在项目快照，非本轮文档改动引起，基线 159/0 未在本次本机环境复现）。
+
+### 自动保温命令执行收敛（本轮）
+
+- 公开仓库命令执行策略收敛：`server.mjs` 由 `exec(shell:true)` 改为带引号感知的 argv 解析 + `execFile(shell:false)`，拒绝 `| & ; > < $ \`` 等 shell 元字符（配置时返回 400、执行时兜底拒绝），仅执行单个本机可执行文件与参数；新增 `TRACE_PANE_DISABLE_KEEP_WARM=1` 硬开关（清空命令、快照 `disabledByEnv=true`、UI 控件禁用、UI/API 再启用返回 403）。
+- `index.html`、`README.md`、`README.en.md`、`SECURITY.md`、`RELEASE_MANIFEST.md` 同步无 shell 边界与公开仓库策略；环境变量表补 `TRACE_PANE_DISABLE_KEEP_WARM`。
+- 服务按 `stop.ps1` + `launch.ps1` 重启，`/api/health` 正常、页面标题「本地会话观测台 · Trace Pane」；`npm run check` 通过、`npm run hygiene` 27 passed / 0 failed、`node selftest.mjs` 158 passed / 1 failed（同一「进程命令行脱敏」环境耦合失败，自动保温命令执行断言通过）；隔离实例实测 shell 元字符返回 400、环境变量硬开关返回 403。

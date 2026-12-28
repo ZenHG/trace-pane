@@ -150,7 +150,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 - **隐私**：`/api/health`、`/api/snapshot`、模型目录 `sourceDetail`、启动日志与 footer 不输出本机用户名、Profile 目录、仓库路径或内网地址；默认 `config.json` 的 `repo` 为空，未配置时不读取/探测任何仓库。按需采集的工程栏进程列表中，`command` 与 `short` 的本机绝对路径（反斜杠、正斜杠盘符与 POSIX 主目录）统一脱敏为 `…\文件名`，仅保留脚本名用于识别任务；已配置 `repo` 时 API 的 `git.repo` 也只回传目录名而不回传绝对路径。`state/` 与 `logs/` 属运行期数据（其中 `state/session-metrics.json` 含本机轨迹路径引用），不含在发布包与 Git 中。
 - **按需上报的主机信息**：仅展开「系统与硬件」时，服务端才读取并返回主机名、CPU 型号、平台、CPU/内存/磁盘/GPU 数值；这些信息不会进入默认快照、不会写入日志，也不会外发到本机以外。
 - **CSP 现状**：页面为单文件内联脚本与样式，CSP 保留 `script-src 'self' 'unsafe-inline'` / `style-src 'self' 'unsafe-inline'`；因此 XSS 防线以 `esc()` 转义与 `textContent` 渲染为主（自检对任务、事件、模型、豆包、热缓存、Git、进程等字段做了合成注入实测），CSP 作为纵深防御限制外部脚本与跨源连接。后续版本可再收敛为 nonce/hash。
-- **自动保温命令的执行边界**：开启自动保温并保存命令后，服务会在触发「可能将冷 / 可能已冷」时**通过本机 shell 执行该命令**（支持 `{project}` / `{remaining}`，超时 15s，带冷却与每会话上限）。这是用户显式授权的本机命令能力，不是沙箱：请只填写你信任的命令，不要粘贴来自网页/聊天/不可信来源的命令；界面与文档均有提示。默认关闭，清空命令或关闭开关即停用。
+- **自动保温命令的执行边界**：开启自动保温并保存命令后，服务会在触发「可能将冷 / 可能已冷」时**以无 shell 方式执行单个本机可执行文件与参数**（支持 `{project}` / `{remaining}`，超时 15s，带冷却与每会话上限）；拒绝 `| & ; > < $ \`` 等 shell 元字符，不支持管道/链式语法。这是用户显式授权的本机命令能力，不是沙箱：请只填写你信任的命令，不要粘贴来自网页/聊天/不可信来源的命令；公开仓库场景建议保持关闭，或设置 `TRACE_PANE_DISABLE_KEEP_WARM=1` 硬性禁用（此时 UI 与 API 均不能再启用）。默认关闭，清空命令或关闭开关即停用。
 - **状态文件**：`state/` 仅本机使用、原地覆盖不累积（最多 5 个 JSON）；发布/提交前由 `.gitignore` 与 `RELEASE_MANIFEST.md` 排除。
 
 ## 发布与开源卫生
@@ -159,7 +159,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 - **安全策略**：见 `SECURITY.md`：漏洞请通过 https://github.com/ZenHG/trace-pane/security/advisories/new 私有报告，不要在公开 Issue 中披露可直接利用的细节；支持版本为 V0.1 及 `main` 分支。
 - **贡献指南**：见 `CONTRIBUTING.md`：零 npm 依赖、仅回环监听、不改采集/计算口径、改文案或接口需同步 README（中英文）/SKILL/CHANGELOG/selftest，并运行 `npm run check`、`npm run hygiene`、`node selftest.mjs`。
 - **双语文档**：`README.md`（简体中文）与 `README.en.md`（English）顶部互相链接；英文版覆盖启动、端口占用、分类、口径、接口、安全、开源卫生、自检与环境变量。
-- **商标与命名边界**：产品名与仓库名保持中性，不使用“豆包/Doubao”作为产品名、仓库名、LOGO 或图标；界面分类标题使用「当前会话 · 实时观测」，页脚显示非官方声明，“豆包”只出现在兼容对象与数据来源说明中。若未来进入豆包商店/插件审核，需企业账号与隐私政策 URL；自动保温的任意本机 shell 命令能力不建议进入商店版（当前开源本地版默认关闭并提示风险）。
+- **商标与命名边界**：产品名与仓库名保持中性，不使用“豆包/Doubao”作为产品名、仓库名、LOGO 或图标；界面分类标题使用「当前会话 · 实时观测」，页脚显示非官方声明，“豆包”只出现在兼容对象与数据来源说明中。若未来进入豆包商店/插件审核，需企业账号与隐私政策 URL；自动保温的本机命令执行能力不建议进入商店版（当前开源本地版默认关闭、禁用 shell 语法并有环境变量硬开关）。
 - **版本记录**：见 `CHANGELOG.md`（当前公开版 V0.1；正式发布后的更新再递增版本号）。
 - **发布包清单**：见 `RELEASE_MANIFEST.md`（自包含技能 ZIP 保持 16 个文件平铺：源码/脚本/自包含 `SKILL.md`/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。仓库治理文件（`README.en.md`、`SECURITY.md`、`LICENSING.md`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING.md`、`package.json`、`hygiene.mjs`、`.gitattributes`、`.github/workflows/ci.yml`、`.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md`、`.githooks/pre-commit`）随 Git 仓库分发，不改变技能 ZIP 的运行文件集合。
 - **自包含技能包**：`SKILL.md` 位于技能发布目录根，与 `launch.ps1`、`server.mjs` 等同级；上传豆包自定义技能时，请把 `dist\trace-pane\` 的 16 个交付文件平铺打成 ZIP（或直接使用 `dist\trace-pane-skill-V0.1.zip`，`SKILL.md` 在 ZIP 根，`name: trace-pane`，`description` 143 字符 ≤ 300，整包远小于 16MB），不要把仓库根目录的治理文档一并打进去。包内脚本按“与 SKILL.md 同目录”自包含运行，无需依赖外部工作区。
@@ -194,6 +194,7 @@ npm run hygiene
 - `TRACE_PANE_PORT_AUTO`：设为 `1`/`true` 时开启可选有界顺延（覆盖 `config.json.portAutoIncrement`），设为 `0`/`false` 时关闭
 - `config.json` 的 `portAutoIncrement`（默认 `false`）与 `portAutoIncrementMax`（默认 `20`）：自动顺延开关与最大尝试次数；实际端口写入 `run\server.port`
 - `TRACE_PANE_REPO`：显式指定监测仓库（不设且 `config.json.repo` 为空时不读取任何仓库）
+- `TRACE_PANE_DISABLE_KEEP_WARM`：设为 `1` 时硬性禁用自动保温命令（清空命令并拒绝 UI/API 重新启用）
 - `DOUBAO_PROFILE_DIR`：覆盖豆包 Profile 目录（默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *`）
 - `DOUBAO_AGENT_WORKSPACE`：覆盖豆包 Agent 工作区（含 `.sessions`；默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *\.doubao\agent_mode\workspace`，适配源码放在任意仓库/技能目录）
 - `DOUBAO_USER_DATA_DIR`：覆盖豆包 `User Data` 根
@@ -210,7 +211,7 @@ npm run hygiene
 
 - 真实账户余额：豆包前端日志不含余额字段，本机 commerce 缓存库为空、余额接口只有超时/请求记录，本地读不到；面板明确标「真实余额 · 本地不可读（日志不含余额）」，以豆包「额度管理 / 常用-用量」为准。
 - 当前上下文用量：为本地轨迹重建**估算**，采用经验口径（界脚与 note 已声明）；豆包「上下文用量」真值来自消息 `ext.context_window_usage`，只存在于聊天页前端内存，不落盘也不写日志，本地不可读，也无法验证其刷新频率/延迟（只能确定随每轮回复消息更新）；首卡已保留「豆包上下文用量 / 本地不可读」真值位与未来接入分支，当前以 `≈` 估算为主。超过当前模型窗口时按 `≈ ≥W / W · 估算超窗` 展示（保留 `rawUsedTokens`/`rawPct`，不做 100% 截平，也不计伪截断）；本地重建的估算起点前移只在出现更新用户轮时发生，属于经验判断而非豆包真实压缩/截断，重建值可能高于豆包真实策略，真实用量以豆包「上下文用量」为准。
-- 热缓存参考 TTL：默认 180s / 预警 45s 与 UI 可调值都是本地经验参考，非豆包官方缓存时长；实际缓存保持时长本地无法验证，状态与余量比例仅作提前预警参考，自动保温命令也基于该参考值触发。**自动保温命令会在本机 shell 执行**：属于用户显式配置的本机能力，不是安全沙箱；只填信任的命令并保持默认关闭。
+- 热缓存参考 TTL：默认 180s / 预警 45s 与 UI 可调值都是本地经验参考，非豆包官方缓存时长；实际缓存保持时长本地无法验证，状态与余量比例仅作提前预警参考，自动保温命令也基于该参考值触发。**自动保温命令以无 shell 方式执行单个本机可执行文件与参数**：属于用户显式配置的本机能力，不是安全沙箱；只填信任的命令并保持默认关闭，公开仓库场景可用 `TRACE_PANE_DISABLE_KEEP_WARM=1` 硬性禁用。
 - 轨迹与事件上限：上下文重建仅保留最近 40000 条事件（超出淘汰最早 10000 条）以控制内存；极端超长会话统计可能偏低，`context.note` 已注明。并发多会话同时写入时，6 秒粘滞窗口可能让当前会话切换略有延迟。
 - 安全边界：防护针对浏览器跨站/跨源与 DNS 重绑定（Host/Origin/写入门禁/无 CORS/请求体 64KB 上限）；本机同用户的其他进程仍可调用接口，不提供多用户隔离。`state/` 为运行期本地数据（含本机轨迹路径引用），不随发布包分发。
 - 工程栏冷请求耗时：进程列表通过 PowerShell `Win32_Process` 探测，`?modules=project` 冷请求约 2–4s，1 秒内重复请求复用上次样本；默认快照与其它栏不受影响。
