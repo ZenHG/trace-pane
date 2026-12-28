@@ -453,6 +453,9 @@ check(`监控源码 / 配置 / 目录 / 文档不含非豆包痕迹（${sourceFi
     /^\/?state\/\s*$/m.test(gi) && /^\/?logs\/\s*$/m.test(gi) && /^\/?run\/\s*$/m.test(gi));
   const cfgCheck = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'config.json'), 'utf8'));
   check('默认 config.json 不内置任何私有仓库路径（repo 为空，运行时按需配置）', cfgCheck.repo === '', `repo=${JSON.stringify(cfgCheck.repo)}`);
+  check('默认 config.json 固定端口 47831 且关闭自动顺延（可选开启 portAutoIncrement）',
+    cfgCheck.port === 47831 && cfgCheck.portAutoIncrement === false && Number(cfgCheck.portAutoIncrementMax) >= 1,
+    `port=${cfgCheck.port} auto=${cfgCheck.portAutoIncrement} max=${cfgCheck.portAutoIncrementMax}`);
   const longIdHits = sourceFiles.filter((f) => /\b\d{15,}\b/.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
   check('隐私守卫：交付文件不含疑似真实会话 / 消息长数字 ID（夹具改用 fixture-conv-* 合成值）', longIdHits.length === 0, longIdHits.length ? `hits=${longIdHits.join(',')}` : `scanned ${sourceFiles.length} files`);
   // 补充：扫描 IDE 编辑器名残留（仅排除 CSS 指针属性声明；源码用拆分字面量构造，避免守卫自命中）
@@ -1445,6 +1448,102 @@ try {
   if (childB && !childB.killed) { try { childB.kill(); } catch {} }
   await sleep(300);
   try { fs.rmSync(tmpB, { recursive: true, force: true }); } catch {}
+}
+
+// ---------------------------------------------------------------- 10. Optional port fallback / discovery
+section('可选端口顺延：端口占用时不误认其他服务、run/server.port 发现与 report/launch 复用');
+const tmpC = fs.mkdtempSync(path.join(os.tmpdir(), 'local-session-monitor-selftest-port-'));
+let childC = null;
+let dummyC = null;
+try {
+  const checkFree = (p) => new Promise((resolve) => {
+    const s = net.createServer();
+    s.once('error', () => resolve(false));
+    s.listen(p, '127.0.0.1', () => s.close(() => resolve(true)));
+  });
+  let basePort = 0;
+  for (let i = 0; i < 40; i++) {
+    const p = await getFreePort();
+    if (p < 65000 && (await checkFree(p)) && (await checkFree(p + 1))) { basePort = p; break; }
+  }
+  if (!basePort) throw new Error('未能找到连续空闲端口对');
+  dummyC = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, service: 'other-test-service', port: basePort }));
+  });
+  await new Promise((resolve, reject) => { dummyC.once('error', reject); dummyC.listen(basePort, '127.0.0.1', resolve); });
+
+  for (const f of ['server.mjs', 'report.mjs', 'launch.ps1', 'models.json', 'index.html', 'config.json']) {
+    fs.copyFileSync(path.join(__dirname, f), path.join(tmpC, f));
+  }
+  const cfgC = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+  cfgC.port = basePort;
+  cfgC.portAutoIncrement = true;
+  cfgC.portAutoIncrementMax = 3;
+  cfgC.repo = '';
+  cfgC.catalog = { autoRefresh: false, refreshTtlSec: 300, sourceDir: '', fixtureFile: '' };
+  fs.writeFileSync(path.join(tmpC, 'config.json'), JSON.stringify(cfgC, null, 2));
+  const emptyC = path.join(tmpC, 'empty');
+  fs.mkdirSync(emptyC, { recursive: true });
+  const baseEnvC = { ...process.env, LOCAL_SESSION_MONITOR_PORT: String(basePort), LOCAL_SESSION_MONITOR_PORT_AUTO: '',
+    DOUBAO_SESSIONS_DIR: emptyC, DOUBAO_LOCAL_STORAGE_DIR: emptyC, DOUBAO_FRONTEND_LOG_DIR: emptyC, DOUBAO_LAUNCHER_IDB_DIR: emptyC };
+  childC = spawn(process.execPath, [path.join(tmpC, 'server.mjs')], { cwd: tmpC, windowsHide: true, stdio: 'ignore', env: baseEnvC });
+  const actualPort = basePort + 1;
+  const cBase = `http://127.0.0.1:${actualPort}`;
+  let upC = false, hC = null;
+  for (let i = 0; i < 50; i++) {
+    await sleep(150);
+    try { const h = await fetchJson(`${cBase}/api/health`); if (h.status === 200) { upC = true; hC = h.json; break; } } catch {}
+  }
+  let portInfoC = null;
+  try { portInfoC = JSON.parse(fs.readFileSync(path.join(tmpC, 'run', 'server.port'), 'utf8')); } catch {}
+  check('端口被非本工具服务占用（即使返回 ok:true）→ 自动顺延到下一端口并写入 run/server.port',
+    upC && hC?.ok === true && hC?.service === 'local-session-monitor' && hC?.port === actualPort &&
+    portInfoC?.port === actualPort && portInfoC?.basePort === basePort && portInfoC?.pid === childC.pid &&
+    portInfoC?.url === cBase,
+    `base=${basePort} → actual=${hC?.port ?? '—'} · filePort=${portInfoC?.port ?? '—'} · pid=${portInfoC?.pid ?? '—'}`);
+
+  const reportRes = spawnSync(process.execPath, [path.join(tmpC, 'report.mjs'), '--task', '端口发现自检', '--progress', '17', '--status', 'running'], {
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: '', LOCAL_SESSION_MONITOR_PORT_AUTO: '' },
+  });
+  const snapC = await fetchJson(`${cBase}/api/snapshot`);
+  const taskC = (snapC.json?.tasks || []).find((t) => t.task === '端口发现自检');
+  check('report.mjs 在自动顺延模式下读取 run/server.port 推送任务', reportRes.status === 0 && taskC && taskC.progress === 17,
+    `exit=${reportRes.status} task=${taskC ? `${taskC.progress}%` : 'missing'}`);
+  spawnSync(process.execPath, [path.join(tmpC, 'report.mjs'), '--clear'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: '', LOCAL_SESSION_MONITOR_PORT_AUTO: '' } });
+
+  const psExe = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
+  if (psExe && fs.existsSync(psExe)) {
+    const launchRes = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(tmpC, 'launch.ps1')], {
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: '', LOCAL_SESSION_MONITOR_PORT_AUTO: '' },
+    });
+    check('launch.ps1 识别 run/server.port 中的已运行实例并输出实际端口（不重复启动）',
+      launchRes.status === 0 && new RegExp(`MONITOR_ALREADY_RUNNING http://127\\.0\\.0\\.1:${actualPort}(?:\\s|$)`).test(launchRes.stdout || ''),
+      `exit=${launchRes.status} out=${shortText(String(launchRes.stdout || launchRes.stderr || '').trim(), 90)}`);
+  } else {
+    console.log('INFO  未找到 Windows PowerShell，跳过 launch.ps1 端口发现实测');
+  }
+
+  const dupRes = spawnSync(process.execPath, [path.join(tmpC, 'server.mjs')], {
+    encoding: 'utf8', timeout: 5000, env: { ...baseEnvC, LOCAL_SESSION_MONITOR_PORT_AUTO: '1' },
+  });
+  check('server.mjs 发现目标端口/顺延端口已有同工具实例时退出 0，不重复启动共享 state 的第二实例',
+    dupRes.status === 0 && new RegExp(`already running at http://127\\.0\\.0\\.1:${actualPort}`).test(dupRes.stdout || ''),
+    `exit=${dupRes.status} out=${shortText(String(dupRes.stdout || dupRes.stderr || '').trim(), 90)}`);
+
+  const failFast = spawnSync(process.execPath, [path.join(tmpC, 'server.mjs')], {
+    encoding: 'utf8', timeout: 5000, env: { ...baseEnvC, LOCAL_SESSION_MONITOR_PORT_AUTO: '0' },
+  });
+  check('显式关闭自动顺延（portAutoIncrement/环境变量=0）时端口被占用仍快速失败并退出 2',
+    failFast.status === 2 && new RegExp(`port ${basePort} already in use`).test(failFast.stderr || ''),
+    `exit=${failFast.status} err=${shortText(String(failFast.stderr || '').trim().split(/\r?\n/)[0] || '', 80)}`);
+} catch (e) {
+  check('可选端口顺延测试执行', false, String(e?.stack || e));
+} finally {
+  if (childC && !childC.killed) { try { childC.kill(); } catch {} }
+  if (dummyC) { try { dummyC.close(); } catch {} }
+  await sleep(300);
+  try { fs.rmSync(tmpC, { recursive: true, force: true }); } catch {}
 }
 
 function shortText(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }

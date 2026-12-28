@@ -9,24 +9,48 @@ $env:PATH = ((@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environ
 
 $cfgPath = Join-Path $dir 'config.json'
 $port = 47831
+$cfgAuto = $false
 if (Test-Path -LiteralPath $cfgPath) {
   try {
     $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     if ($cfg.port) { $port = [int]$cfg.port }
+    if ($cfg.PSObject.Properties.Name -contains 'portAutoIncrement' -and $cfg.portAutoIncrement -eq $true) { $cfgAuto = $true }
   } catch {}
 }
-if ($env:LOCAL_SESSION_MONITOR_PORT) { $port = [int]$env:LOCAL_SESSION_MONITOR_PORT }
-$url = "http://127.0.0.1:$port"
+$envPortSet = [bool]$env:LOCAL_SESSION_MONITOR_PORT
+if ($envPortSet) { $port = [int]$env:LOCAL_SESSION_MONITOR_PORT }
+$auto = $cfgAuto
+if ($null -ne $env:LOCAL_SESSION_MONITOR_PORT_AUTO -and "$env:LOCAL_SESSION_MONITOR_PORT_AUTO".Length -gt 0) {
+  $auto = @('1', 'true', 'yes', 'on') -contains "$env:LOCAL_SESSION_MONITOR_PORT_AUTO".Trim().ToLower()
+}
+$portFile = Join-Path $dir 'run\server.port'
 
-function Test-MonitorHealth {
+function Test-MonitorHealth([int]$p) {
+  if ($p -le 0 -or $p -gt 65535) { return $false }
   try {
-    $r = Invoke-RestMethod -Uri "$url/api/health" -TimeoutSec 1
-    return ($r.ok -eq $true)
+    $r = Invoke-RestMethod -Uri "http://127.0.0.1:$p/api/health" -TimeoutSec 1
+    return ($r.ok -eq $true -and $r.service -eq 'local-session-monitor')
   } catch { return $false }
 }
 
-if (Test-MonitorHealth) {
-  Write-Output "MONITOR_ALREADY_RUNNING $url"
+function Get-RecordedPort {
+  if (-not (Test-Path -LiteralPath $portFile)) { return 0 }
+  try {
+    $info = Get-Content -LiteralPath $portFile -Raw | ConvertFrom-Json
+    if ($info.port) { return [int]$info.port }
+  } catch {}
+  return 0
+}
+
+$existingPort = 0
+if (Test-MonitorHealth $port) {
+  $existingPort = $port
+} elseif ($auto -and -not $envPortSet) {
+  $recorded = Get-RecordedPort
+  if ($recorded -gt 0 -and (Test-MonitorHealth $recorded)) { $existingPort = $recorded }
+}
+if ($existingPort -gt 0) {
+  Write-Output "MONITOR_ALREADY_RUNNING http://127.0.0.1:$existingPort"
   exit 0
 }
 
@@ -53,11 +77,18 @@ Set-Content -LiteralPath (Join-Path $dir 'run\server.pid') -Value $p.Id -Encodin
 
 for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 200
-  if (Test-MonitorHealth) {
-    Write-Output "MONITOR_STARTED $url pid=$($p.Id)"
+  if ($p.HasExited) { break }
+  $candidate = $port
+  if (Test-Path -LiteralPath $portFile) {
+    try {
+      $info = Get-Content -LiteralPath $portFile -Raw | ConvertFrom-Json
+      if ($info.pid -eq $p.Id -and $info.port) { $candidate = [int]$info.port }
+    } catch {}
+  }
+  if (Test-MonitorHealth $candidate) {
+    Write-Output "MONITOR_STARTED http://127.0.0.1:$candidate pid=$($p.Id)"
     exit 0
   }
-  if ($p.HasExited) { break }
 }
 
 Write-Warning "monitor failed to start; see $errLog"

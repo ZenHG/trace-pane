@@ -2,7 +2,7 @@
 
 简体中文 · [English](README.en.md)
 
-独立第三方本地看板，适配豆包桌面端：零 npm 依赖的 Node 服务 + 单文件 HTML 看板，仅监听 `127.0.0.1:47831`。**V0.1 为当前唯一公开版本号；正式发布后的更新才递增版本号。**
+独立第三方本地看板，适配豆包桌面端：零 npm 依赖的 Node 服务 + 单文件 HTML 看板，仅监听 `127.0.0.1`（默认端口 `47831`，可选有界自动顺延）。**V0.1 为当前唯一公开版本号；正式发布后的更新才递增版本号。**
 
 > **非官方声明**：本项目为独立第三方开源工具，与字节跳动、豆包官方无关联，未获其授权、认可或赞助；“豆包”仅用于客观说明所兼容/读取的桌面端对象，不代表官方产品。请勿将本项目称为“豆包官方监控”或暗示官方关系。
 
@@ -24,10 +24,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall-autostart.ps1
 
 ### 端口选择与占用
 
-- 默认端口为 `47831`，**不会自动顺延**。若端口已被其他程序占用，`server.mjs` 会输出 `[monitor] port 47831 already in use` 并退出；`launch.ps1` 健康检查超时后返回失败，并打印 `logs\server.err.log` 尾部便于排查。
-- 若占用者是已经在运行的本地会话观测台，`launch.ps1` 会先检测到 `/api/health` 并输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>`，不会重复启动第二个实例。
-- 需要换端口时，在启动前修改 `config.json` 的 `port`，或设置环境变量 `LOCAL_SESSION_MONITOR_PORT=<新端口>`（环境变量优先于 config）。`launch.ps1`、`server.mjs`、`report.mjs` 与页面同源请求共用这个端口；Host/Origin 写入门禁也绑定实际端口，请通过新端口地址打开看板。
-- 本工具只绑定 `127.0.0.1` 回环地址，不监听局域网或公网；切换端口不会改变“仅本机可访问”的边界。
+- 默认端口为 `47831`，**默认不会自动顺延**。若端口已被其他程序占用，`server.mjs` 会输出 `[monitor] port 47831 already in use (set config.json portAutoIncrement=true or LOCAL_SESSION_MONITOR_PORT to use another port)` 并退出 2；`launch.ps1` 健康检查超时后返回失败，并打印 `logs\server.err.log` 尾部便于排查。
+- **可选有界自动顺延**：把 `config.json` 的 `portAutoIncrement` 设为 `true`（或临时设置环境变量 `LOCAL_SESSION_MONITOR_PORT_AUTO=1`），`server.mjs` 会从配置端口起依次尝试后续端口，最多顺延 `portAutoIncrementMax` 个（默认 `20`，上限 100 且不超过 65535）。成功监听后把实际 `port / basePort / pid / url` 写入 `run\server.port`；`launch.ps1` 输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`，`report.mjs` 与已有实例检测自动读取该文件。
+- 若目标端口或 `run\server.port` 记录的端口已是运行中的本地会话观测台（`/api/health` 的 `service === "local-session-monitor"` 且 `ok === true`），`launch.ps1` 输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>` 并退出 0；直接运行 `server.mjs` 也会检测到已有实例并退出 0，不会重复启动共享 `state/` 的第二实例。其他服务即使返回 `ok: true` 也不会被误认成本工具。
+- 需要手动换端口时，在启动前修改 `config.json` 的 `port`，或设置环境变量 `LOCAL_SESSION_MONITOR_PORT=<新端口>`（环境变量优先于 config）。`launch.ps1`、`server.mjs`、`report.mjs` 与页面同源请求共用实际端口；Host/Origin 写入门禁也绑定实际端口。**发生自动顺延时，原来指向 `47831` 的标签页/书签不会自动跳转，请用 `launch.ps1` 输出或 `run\server.port` 中的实际地址打开看板。**
+- 本工具只绑定 `127.0.0.1` 回环地址，不监听局域网或公网；切换端口不会改变“仅本机可访问”的边界。`stop.ps1` 会清理 `run\server.pid` 与 `run\server.port`。
 
 **不用每次发指令打开看板**：
 
@@ -137,7 +138,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 
 ## 安全与隐私（V0.1）
 
-- **仅回环监听**：服务只绑定 `127.0.0.1:47831`；所有请求校验 `Host` 必须为 `127.0.0.1:<port>` 或 `localhost:<port>`（防 DNS 重绑定）。
+- **仅回环监听**：服务只绑定 `127.0.0.1`（默认端口 47831，可选手动切换或有界顺延）；所有请求校验 `Host` 必须为 `127.0.0.1:<实际端口>` 或 `localhost:<实际端口>`（防 DNS 重绑定）。
 - **同源写入门禁**：`POST` 接口要求 `Origin/Referer`（若存在）为本机同源、`Sec-Fetch-Site` 若存在必须为 `same-origin/none`、自定义头 `X-Local-Session-Monitor: 1`、`Content-Type: application/json`；不返回任何 CORS 允许头，`OPTIONS` 预检直接 405。跨站网页无法用简单请求/表单/预检触发写操作或读取响应。
 - **输入与响应边界**：请求体上限 64KB（超限 413）、非法/空 JSON 或非对象 400、错误 Content-Type 415、未知路由 404；静态路由只提供 `/` 与 `/index.html`，不提供目录映射或状态/日志文件。所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN`、`Cross-Origin-Resource-Policy: same-origin` 与 CSP（`default-src 'self'`，允许同页内联脚本/样式）。
 - **隐私**：`/api/health`、`/api/snapshot`、模型目录 `sourceDetail`、启动日志与 footer 不输出本机用户名、Profile 目录、仓库路径或内网地址；默认 `config.json` 的 `repo` 为空，未配置时不读取/探测任何仓库。按需采集的工程栏进程列表中，`command` 与 `short` 的本机绝对路径（反斜杠、正斜杠盘符与 POSIX 主目录）统一脱敏为 `…\文件名`，仅保留脚本名用于识别任务；已配置 `repo` 时 API 的 `git.repo` 也只回传目录名而不回传绝对路径。`state/` 与 `logs/` 属运行期数据（其中 `state/session-metrics.json` 含本机轨迹路径引用），不含在发布包与 Git 中。
@@ -171,17 +172,20 @@ npm run hygiene
 
 `node selftest.mjs` 面向当前 Windows 本机环境（只读生产服务 + 临时隔离实例 + 无头 Chromium）；`npm run check` 做脚本语法检查，`npm run hygiene` 做离线开源卫生门禁（零 npm 依赖，无需 `npm install`）。
 
-最近一次实测：**147 passed, 0 failed**。覆盖：
+最近一次实测：**153 passed, 0 failed**。覆盖：
 
 - 生产服务：health 0.1（含 `rssMB / heapUsedMB / gzip`）、安全与隐私回归（无 repo 字段/无本机路径、安全响应头、非法 Host 403、跨站 Origin 403、OPTIONS 405 且无 CORS 头、写接口缺少 `X-Local-Session-Monitor` 403、非 JSON 415、200KB 请求体 413 且服务仍健康、路径穿越/state/logs 404、`doubao.note` 不含旧「100% 截平/估算触顶/capped/截断/压缩」口径）、gzip 实测（`/api/snapshot` 明文回退、gzip 明显更小、`Vary: Accept-Encoding`、首页 gzip）、四分类策略与默认快照轻量（不读硬件/工程/模型目录）、模型实读、发送记录采样（前端日志：1214 vs 1017）、思考强度（最高 level 7）、真实额度消耗（按消息去重、分类型、余额本地不可读（日志不含余额）、覆盖率、`latestCharged` 最近计费轮不被其后的免费轮冲成 0、覆盖 `filesOnDisk/maxFiles`）、当前上下文用量双轨口径（`truth.available=false` + `field='ext.context_window_usage'` + `usedTokens=null`、`overWindow` / `state='over'`、`rawUsedTokens`/`rawPct` 保留、`boundaryResets` 整数、旧字段 `capped/resets/truncations/compacted` 已移除）、上下文构成、按需接口互不泄漏、live 模型目录（来源 / 签名 / 刷新 / 用时 / 解析器自检 `parseNote` / 发送记录采样（前端日志）对照 / 手动刷新 API）、16 个交付文件洗净与隐私回归守卫（含 `.gitignore` 排除项与默认 `config.json` repo 为空、`SKILL.md` 包结构基础校验：`name=local-session-monitor`、`description ≤ 300`、含非官方声明）+ 合成禁用词正反自检 + 除 CSS 指针属性外无 IDE 编辑器名残留守卫 + 长数字会话/消息 ID 守卫 + 可读性文案统一守卫（旧歧义文案清除、最近计费轮消耗/估算起点前移/发送记录采样（前端日志）/暂无额度日志/估算额度点/全部日志中最近一条等新口径落地）+ 模型链路按数据完整度输出 `route.label/missing` + 新增对抗用例（分块无 Content-Length 的 100KB 请求 413、JSON 顶层数组 400、真实子进程命令行反斜杠/正斜杠绝对路径脱敏、已配置 repo 时 API 只回传目录名且 git 错误/进程命令行不含绝对路径、隔离 A 轨迹追加感知延迟 ≤2.5s 实测约 0.47s）、头部版本徽标与 footer 均显示 V0.1。
 - 无头 Chromium 实测：footbar 显示「本机回环只读」且不泄露私有路径；宽版 1280 首卡 3 个 KPI（首字延迟 TTFT / 热缓存窗口 / 最近计费轮消耗，TTFT 注明发送到首段回复的本地估算）、摘要无思考/倍率、折叠细节含思考强度、`hero-more` 默认关闭且重绘保持展开、首卡模型名后直接显示实读采样版本 `DeepSeek V4.1 Flash 1017` 且无告警徽标；首卡双轨上下文含「豆包上下文用量 / 本地不可读」、`≈` 主数字、进度条与 70%/85% 阈值、统计行「窗口内活跃轨迹 N 条 · 整会话共 M 条事件」仅两个 `.stat-n` 高亮（无「次截断 / 最近压缩 / 截平」）、折叠说明「估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断」、发送记录采样（前端日志）注明仅代表前端发送记录不等同服务端实际推理模型；热缓存守卫含 `data-cache-ttl` / `data-cache-warn` 输入与 4 个预设、模糊状态文案、口径含「非豆包官方缓存时长」、命令执行边界提示且无精确倒计时；**CDP 网络边界合成快照实测**：超窗渲染显示 `≈ ≥300.0K / 300.0K · 估算超窗`（无 100% / 截断计数 / 截平、真值标本地不可读、2 个统计数），真值 58.7K/300K 合成时切换为无 `≈` 主数字 19.6% 且本地估算 11.4K/3.8% 降为参考行；**CDP 热缓存面板实测**：点击 120s 预设拦截到 POST `{ttlSec:120,warnBeforeSec:30}`（带 `X-Local-Session-Monitor: 1`）、回填输入框 120、toast「参考热窗已更新」；CDP 真实点击四栏开合与懒加载、点击「刷新目录」按钮并出现 toast、模型卡 8 家族、「解析器自检：结构校验通过」与发送记录采样（前端日志）对照框；**采样频率面板实测**：默认胶囊 `实时 · 1s` 且面板收起 → 点击打开（5 预设 + 自定义 + 应用 + 资源统计）→ 点预设 2s（胶囊 `轮询 · 2s`、`prefs.rateMs=2000`、toast）→ 自定义填 3 秒生效并持久化 → 越界 0.1 / 9999 被拒绝且频率与 prefs 不变 → 拦截 `fetch` 计数：3s 档 3.4 秒内仅 1 次 `/api/snapshot`、1s 档 3.4 秒内 3 次 → 点面板外 / Esc 收起 → 模拟后台隐藏：胶囊 `后台暂停`、2.3 秒内 0 请求，切回恢复 `实时 · 1s` 并立即补刷；宽 1280 / 390 窄版四栏全开无横向溢出（窄版 `.kpis` 3 列、`.usage-grid` 单列），截图改存 `%TEMP%\local-session-monitor-ui-*` 并在 `finally` 删除。
 - 隔离实例 A（目录夹具 + 日志夹具 + 轨迹夹具）：目录夹具 live 解析、采样不一致（1214 vs 1017）、思考强度取当前会话最新**完整**发送并忽略残缺事件、额度去重（同消息 4.28→39.35 取最新）、多套餐拆分（活动赠送 + 体验套餐）、免费轮 + 已减免轮、付费额度、最新消息为 0 点已减免轮（M6）时 `latest=M6` 而 `latestCharged=M3`（12.5 点付费）、跨会话隔离与 outsideCurrent、增量扫描只读新增字节后 `latest/latestCharged` 同步指向 M5、乱序旧更新被忽略；目录签名未变复用 → 夹具变更（新增模型 + 倍率 0.08x→0.15x）自动刷新 → force 强制重读 → **结构不符夹具（条目缺键 / 有键但全缺窗口与档位）ok:false + 结构校验提示 + 保留 4 模型 / Kimi 0.15x + stale** → 损坏 JSON 夹具 stale 保留 → 恢复后 0.02x 且 `parseNote` 恢复；模型切换（Kimi 窗口 1k、思考强度 stale、采样对照降为「暂无法对照」）；推送与摘要（含最近计费轮 + 其后免费轮单列 + 真值本地不可读）；未知模型键（不伪造倍率/版本）；**模型链路对照**：当前会话发送 + 最近计费模型与当前选择一致不误报；切换模型但未发送/计费 → 检测到模型路由/切换并按最近计费模型窗口（DeepSeek 500）重算；本会话发送+计费确认 Kimi 后恢复一致并切到 Kimi 1000；**热缓存参考 TTL**：`ttlSource='config-experience'`、下限夹取 15/5、上界夹取 3600/3600、状态 `warm/cooling/cold` 对应模糊标签「温 / 可能将冷 / 可能已冷」且注明非豆包官方缓存时长、自动保温命令实际执行落盘；**上下文 10 步**（① 100/500=20% ok；② +300 → 400=80% warn；③ 单轮超窗 raw 700 → used=500、state=over、overWindow=true、不丢事件、4 活跃；④ 追加用户轮 → 估算起点前移到 #4、100/500=20%、boundaryResets=1；⑤ 同轮 250/500=50%；⑥ 同轮超窗 raw 1250 → used=500、rawPct=250%、over、活跃 3、整会话 1950；⑦ 切 Kimi 1000 重放 → 1000/1000、raw 1250、rawPct=125%、over、重置 1 次；⑦b 再追加用户轮 → 25/1000=2.5%、重置 2 次解除；⑧ 未命中模型窗口未知、pct=null、保留整会话 1975；⑨ 新会话清空 25 tok、额度隔离；⑩ 切回 DeepSeek 窗口 500 → 25/500=5% ok）。
+- 可选端口顺延与发现：端口被非本工具服务占用（即使返回 `ok:true`）时自动顺延到下一端口并写 `run/server.port`；`report.mjs` 读取端口文件推送；`launch.ps1` 识别已运行实例并输出实际端口；`server.mjs` 不重复启动同工具实例；关闭自动顺延时快速失败退出 2。
 - 隔离实例 B（真实启动器 IndexedDB 副本，不写原目录）：live 来源解析 20 模型 / 2 模式（约 20–40ms）、`parseNote` 自检通过、`sourceDetail` 为脱敏相对标识（不含本机绝对路径）、签名未变复用、数据文件被移除时 `ok:false, stale:true` 且保留上次有效目录、**写入乱码 `.ldb` 时优雅降级（扫描统计 + 更新解析器提示、保留 20 模型与上次 parseNote）**、恢复后刷新成功解除 stale 并刷新 `parseNote`。
 
 ## 环境变量（测试或迁移用）
 
 - `LOCAL_SESSION_MONITOR_HOME`：自包含技能包/仓库目录（`SKILL.md` 与 `launch.ps1` 所在目录；用于技能定位）
-- `LOCAL_SESSION_MONITOR_PORT`：覆盖监听端口（默认 47831，不会自动顺延；`launch.ps1`、`server.mjs`、`report.mjs` 共用）
+- `LOCAL_SESSION_MONITOR_PORT`：覆盖监听端口（默认 47831；`launch.ps1`、`server.mjs`、`report.mjs` 共用；环境变量优先于 `config.json.port`）
+- `LOCAL_SESSION_MONITOR_PORT_AUTO`：设为 `1`/`true` 时开启可选有界顺延（覆盖 `config.json.portAutoIncrement`），设为 `0`/`false` 时关闭
+- `config.json` 的 `portAutoIncrement`（默认 `false`）与 `portAutoIncrementMax`（默认 `20`）：自动顺延开关与最大尝试次数；实际端口写入 `run\server.port`
 - `LOCAL_SESSION_MONITOR_REPO`：显式指定监测仓库（不设且 `config.json.repo` 为空时不读取任何仓库）
 - `DOUBAO_PROFILE_DIR`：覆盖豆包 Profile 目录（默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *`）
 - `DOUBAO_AGENT_WORKSPACE`：覆盖豆包 Agent 工作区（含 `.sessions`；默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *\.doubao\agent_mode\workspace`，适配源码放在任意仓库/技能目录）
@@ -193,7 +197,7 @@ npm run hygiene
 - `DOUBAO_CATALOG_FIXTURE`：指定 raw menu JSON 夹具文件（测试用，优先级高于 live 来源）
 - `NODE_EXE`：`launch.ps1` 指定 node 可执行文件
 - `CHROME_PATH`：`selftest.mjs` 指定无头 Chromium / Chrome / Edge
-- `report.mjs` 使用 `LOCAL_SESSION_MONITOR_PORT` 指定推送端口
+- `report.mjs` 默认读取 `config.json.port`；开启 `portAutoIncrement` 时优先读取 `run\server.port` 中的实际端口；设置 `LOCAL_SESSION_MONITOR_PORT` 时强制使用该端口
 
 ## 已知边界（未实测 / 无法本地验证）
 

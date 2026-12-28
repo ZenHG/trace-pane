@@ -24,10 +24,11 @@ Open `http://127.0.0.1:47831/` in a browser, or open it in a right-side workspac
 
 ### Port selection and conflicts
 
-- The default port is `47831` and **does not auto-increment**. If another program occupies the port, `server.mjs` prints `[monitor] port 47831 already in use` and exits. `launch.ps1` then fails after the health-check timeout and prints the tail of `logs\server.err.log` for diagnosis.
-- If the port is already served by a running Local Session Monitor instance, `launch.ps1` detects `/api/health` and outputs `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>` without starting a duplicate process.
-- To use another port, edit `port` in `config.json` before startup or set `LOCAL_SESSION_MONITOR_PORT=<port>` (the environment variable takes precedence). `launch.ps1`, `server.mjs`, `report.mjs`, and same-origin page requests share that port; the Host/Origin write gate also binds to the actual port, so open the dashboard on the new port.
-- The server listens only on the `127.0.0.1` loopback interface; changing the port never exposes it to the LAN or internet.
+- The default port is `47831` and **does not auto-increment by default**. If another program occupies the port, `server.mjs` prints `[monitor] port 47831 already in use (set config.json portAutoIncrement=true or LOCAL_SESSION_MONITOR_PORT to use another port)` and exits 2. `launch.ps1` then fails after the health-check timeout and prints the tail of `logs\server.err.log` for diagnosis.
+- **Optional bounded auto-increment**: set `portAutoIncrement` to `true` in `config.json` (or set `LOCAL_SESSION_MONITOR_PORT_AUTO=1` temporarily). On `EADDRINUSE`, `server.mjs` tries following ports up to `portAutoIncrementMax` extra ports (default `20`, maximum 100 and never above 65535). After listening, the actual `port / basePort / pid / url` is written to `run\server.port`; `launch.ps1` prints `MONITOR_STARTED http://127.0.0.1:<actual-port> pid=<pid>`, and `report.mjs` plus existing-instance detection read that file automatically.
+- If the target port or the port in `run\server.port` is already served by a Local Session Monitor instance (`/api/health` returns `service: "local-session-monitor"` and `ok: true`), `launch.ps1` outputs `MONITOR_ALREADY_RUNNING http://127.0.0.1:<port>` and exits 0. Starting `server.mjs` directly also detects a running instance and exits 0, so two instances never share `state/`. Other services that merely return `ok: true` are not mistaken for this tool.
+- To pick another port manually, edit `port` in `config.json` before startup or set `LOCAL_SESSION_MONITOR_PORT=<port>` (the environment variable takes precedence). `launch.ps1`, `server.mjs`, `report.mjs`, and same-origin page requests share the actual port; the Host/Origin write gate also binds to the actual port. **After an automatic shift, tabs or bookmarks pointing at `47831` do not redirect; open the URL printed by `launch.ps1` or recorded in `run\server.port`.**
+- The server listens only on the `127.0.0.1` loopback interface; changing the port never exposes it to the LAN or internet. `stop.ps1` removes both `run\server.pid` and `run\server.port`.
 
 Push build/test progress with `report.mjs`:
 
@@ -98,7 +99,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 
 ## Security and privacy
 
-- **Loopback only**: the service binds `127.0.0.1:<port>` and validates the `Host` header against `127.0.0.1:<port>` / `localhost:<port>` to prevent DNS rebinding.
+- **Loopback only**: the service binds `127.0.0.1` (default port 47831, optional manual change or bounded auto-increment) and validates the `Host` header against `127.0.0.1:<actual-port>` / `localhost:<actual-port>` to prevent DNS rebinding.
 - **Same-origin write gate**: `POST` endpoints require an existing same-origin `Origin`/`Referer`, `Sec-Fetch-Site` of `same-origin`/`none` when present, custom header `X-Local-Session-Monitor: 1`, and `Content-Type: application/json`. No CORS headers are returned; `OPTIONS` returns 405.
 - **Input and response boundaries**: 64KB request-body limit (413), invalid/empty/non-object JSON 400, wrong content type 415, unknown routes 404; static serving exposes only `/` and `/index.html`. Responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`, `Cross-Origin-Resource-Policy: same-origin`, and CSP.
 - **Privacy**: `/api/health`, default snapshots, `sourceDetail`, startup logs, and footer never expose usernames, profile directories, repository paths, or internal addresses. Process command paths are redacted to `…\filename`; `git.repo` returns only the directory name. `state/` and `logs/` are runtime-only.
@@ -124,12 +125,14 @@ npm run check
 npm run hygiene
 ```
 
-`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **147 passed, 0 failed**. `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required.
+`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **153 passed, 0 failed** (includes optional port fallback/`run\server.port` discovery, launch/report reuse, duplicate-instance protection, and fail-fast when disabled). `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required.
 
 ## Environment variables (testing or migration)
 
 - `LOCAL_SESSION_MONITOR_HOME`: self-contained skill/repository directory
-- `LOCAL_SESSION_MONITOR_PORT`: override listening port (default 47831, no auto-increment; shared by `launch.ps1`, `server.mjs`, and `report.mjs`)
+- `LOCAL_SESSION_MONITOR_PORT`: override listening port (default 47831; shared by `launch.ps1`, `server.mjs`, and `report.mjs`; takes precedence over `config.json.port`)
+- `LOCAL_SESSION_MONITOR_PORT_AUTO`: set to `1`/`true` to enable optional bounded auto-increment (overrides `config.json.portAutoIncrement`), or `0`/`false` to disable it
+- `config.json` `portAutoIncrement` (default `false`) and `portAutoIncrementMax` (default `20`): auto-increment switch and maximum extra attempts; the actual port is written to `run\server.port`
 - `LOCAL_SESSION_MONITOR_REPO`: explicit monitored repository (none read when unset and `config.json.repo` is empty)
 - `DOUBAO_PROFILE_DIR`: override the Doubao profile directory
 - `DOUBAO_AGENT_WORKSPACE`: override the workspace containing `.sessions`

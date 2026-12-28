@@ -6,11 +6,11 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `server.mjs` | 零依赖 Node 本地服务（仅监听 127.0.0.1:47831），HTTP API、采集与状态持久化 |
+| `server.mjs` | 零依赖 Node 本地服务（仅监听 `127.0.0.1` 回环，默认端口 47831，可选有界自动顺延），HTTP API、采集与状态持久化 |
 | `index.html` | 单页看板前端（四栏开合、双轨上下文、热缓存、设置） |
 | `models.json` | 内置模型目录基线快照（仅在本地菜单解析从未成功时兜底） |
-| `config.json` | 默认配置（端口、TTL、分类；`repo` 为空，不内置本机路径） |
-| `launch.ps1` | Windows 启动脚本（自动探测 Node，支持 `NODE_EXE` 覆盖） |
+| `config.json` | 默认配置（端口、可选端口顺延开关/上限、TTL、分类；`repo` 为空，不内置本机路径） |
+| `launch.ps1` | Windows 启动脚本（自动探测 Node，支持 `NODE_EXE` 覆盖；读取实际端口/`run\server.port`） |
 | `stop.ps1` | Windows 停止脚本 |
 | `install-autostart.ps1` | 可选：当前用户启动文件夹快捷方式，登录后静默启动服务 |
 | `uninstall-autostart.ps1` | 撤销自动启动快捷方式 |

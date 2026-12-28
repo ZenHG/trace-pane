@@ -5,8 +5,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let port = 47831;
-try { port = Number(JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')).port) || port; } catch {}
+let cfgPort = 47831;
+let cfgAuto = false;
+try {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+  cfgPort = Number(cfg.port) || cfgPort;
+  cfgAuto = cfg.portAutoIncrement === true;
+} catch {}
+const autoEnv = process.env.LOCAL_SESSION_MONITOR_PORT_AUTO;
+const autoPort = autoEnv !== undefined && String(autoEnv).length
+  ? /^(1|true|yes|on)$/i.test(String(autoEnv).trim())
+  : cfgAuto;
+let port = cfgPort;
+if (autoPort && !process.env.LOCAL_SESSION_MONITOR_PORT) {
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(__dirname, 'run', 'server.port'), 'utf8'));
+    if (Number(info.port) > 0) port = Number(info.port);
+  } catch {}
+}
 if (process.env.LOCAL_SESSION_MONITOR_PORT) port = Number(process.env.LOCAL_SESSION_MONITOR_PORT);
 
 const args = process.argv.slice(2);

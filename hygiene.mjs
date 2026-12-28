@@ -88,8 +88,11 @@ check('README.md contains Chinese quick-start, port, security, and hygiene secti
   ['## 启动、快速打开与自动启动', '### 端口选择与占用', '## 安全与隐私', '## 发布与开源卫生', '## 自检'].every((h) => readmeZh.includes(h)));
 check('README.en.md contains English quick-start, port, security, and hygiene sections',
   ['## Quick start', '### Port selection and conflicts', '## Security and privacy', '## Release and open-source hygiene', '## Self-test'].every((h) => readmeEn.includes(h)));
-check('README documents that port 47831 does not auto-increment',
-  readmeZh.includes('不会自动顺延') && /does not auto-increment|does not auto-shift/i.test(readmeEn) && readmeZh.includes('LOCAL_SESSION_MONITOR_PORT') && readmeEn.includes('LOCAL_SESSION_MONITOR_PORT'));
+check('README documents default fixed port plus optional bounded port fallback and run/server.port discovery',
+  readmeZh.includes('不会自动顺延') && /does not auto-increment|does not auto-shift/i.test(readmeEn) &&
+  readmeZh.includes('LOCAL_SESSION_MONITOR_PORT') && readmeEn.includes('LOCAL_SESSION_MONITOR_PORT') &&
+  readmeZh.includes('portAutoIncrement') && readmeEn.includes('portAutoIncrement') &&
+  readmeZh.includes('run\\server.port') && readmeEn.includes('run\\server.port'));
 
 // 5. License, security, contribution docs
 const licenseText = fs.existsSync(path.join(ROOT, 'LICENSE')) ? read('LICENSE') : '';

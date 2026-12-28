@@ -20,3 +20,4 @@ if ($procId -gt 0) {
   }
 }
 Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $dir 'run\server.port') -Force -ErrorAction SilentlyContinue

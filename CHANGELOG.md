@@ -32,6 +32,7 @@
 - 新增 `LICENSE`（MIT）、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、`SKILL.md`；`selftest.mjs` 洗净/隐私守卫覆盖全部 16 个交付文件，并新增 `SKILL.md` 技能包结构基础校验。
 - 开源治理补强：新增英文 `README.en.md`（与中文 `README.md` 顶部互链）、`SECURITY.md`（私有漏洞报告与安全边界）、`LICENSING.md`（单一 MIT 与零第三方运行时依赖）、`CONTRIBUTING.md`、`package.json`（零依赖脚本）、`hygiene.mjs` 离线卫生门禁、`.gitattributes`（统一 LF）、`.github/workflows/ci.yml` 与 `.githooks/pre-commit`；`.gitignore` 补充 `.env*` / `*.pem` / `*.key`；`RELEASE_MANIFEST.md` 明确技能 ZIP 16 文件与仓库治理文件边界。
 - README 增加「端口选择与占用」：明确默认 47831 **不会自动顺延**，端口被其他程序占用时启动失败并提示日志；可通过 `config.json.port` 或 `LOCAL_SESSION_MONITOR_PORT` 修改，`launch.ps1` / `server.mjs` / `report.mjs` 与同源门禁共用该端口；若已有同一看板实例则输出 `MONITOR_ALREADY_RUNNING`。
+- 可选端口占用优雅降级：`config.json` 新增 `portAutoIncrement: false` 与 `portAutoIncrementMax: 20`（或环境变量 `LOCAL_SESSION_MONITOR_PORT_AUTO=1/0` 覆盖）；开启后 `server.mjs` 遇 `EADDRINUSE` 只在后续端口有界顺延（上限 100），成功后把实际 `port/basePort/pid/url` 写入 `run\server.port`；`launch.ps1` 按实际端口做健康检查并输出 `MONITOR_STARTED http://127.0.0.1:<实际端口>`，`report.mjs` 自动读取端口文件；已有同工具实例（`/api/health.service === "local-session-monitor"`）时 `launch.ps1` / `server.mjs` 直接复用或退出 0，不重复启动共享 `state/` 的第二实例；仅返回 `ok:true` 的其他服务不会被误认。默认仍快速失败退出 2；`stop.ps1` 同步清理 `run\server.pid` 与 `run\server.port`。
 
 ### 功能与口径
 
@@ -55,6 +56,7 @@
 ### 自检
 
 - 覆盖生产服务健康/安全/隐私回归、写入门禁、请求体上限、路径穿越、gzip、四分类懒加载、模型与日志实读、上下文双轨与超窗渲染、热缓存面板与预设点击、采样频率面板与后台暂停、模型目录解析与 stale 降级、真实子进程路径脱敏、`SKILL.md` 结构校验、交付文件洗净/隐私/长数字 ID/编辑器名守卫。
+- 新增可选端口顺延测试实例：其他服务返回 `ok:true` 不被误认、自动顺延到下一端口并写 `run/server.port`、`report.mjs` 与 `launch.ps1` 按端口文件工作、`server.mjs` 不重复启动同工具实例、显式关闭自动顺延时快速失败退出 2。
 - 新增离线 `hygiene.mjs`（`npm run hygiene`）与 `npm run check`：校验双语文档互链与必需章节、SKILL 元数据、MIT 许可/安全/贡献文档、默认 `repo` 为空、忽略规则、LF 策略，以及仓库文本的禁用词、隐私模式、长数字 ID、密钥与 `.env` 扫描；CI 执行语法检查与卫生门禁。
 - 自检兼容当前会话实时状态变化：仅有免费/0 点轮时 `latestCharged` 保持为空且卡片显示「最近一轮实读（本会话暂无计费轮）」；已发生估算起点前移时统计断言仍匹配「估算起点前移 N 次（本地重建口径…）」文案。有计费轮时的主数字与隔离夹具覆盖不变。
 - 最终实测：见 README「自检」章节（真实 passed / failed 与耗时）。

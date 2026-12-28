@@ -1,5 +1,7 @@
 {
   "port": 47831,
+  "portAutoIncrement": false,
+  "portAutoIncrementMax": 20,
   "repo": "",
   "pollMs": 1000,
   "historyPoints": 60,

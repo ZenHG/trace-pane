@@ -10,7 +10,7 @@ metadata:
 
 独立第三方本地工具，适配豆包桌面端；**非官方产品，与字节跳动及豆包官方无关联，未获官方授权或认可**。“豆包”仅用于客观说明兼容的桌面端对象。
 
-零 npm 依赖：Node 本地服务 + 单文件 HTML 看板，仅监听 `http://127.0.0.1:47831`，运行期数据只写本目录的 `state/`、`logs/`、`run/`，不访问外网、不写入其他项目仓库。本技能包是自包含平铺结构：`SKILL.md`、`launch.ps1`、`stop.ps1`、`server.mjs`、`index.html` 等全部位于同一目录，整包解压/上传即可使用。
+零 npm 依赖：Node 本地服务 + 单文件 HTML 看板，仅监听回环 `127.0.0.1`（默认端口 47831，可在 `config.json` 开启可选有界自动顺延），运行期数据只写本目录的 `state/`、`logs/`、`run/`，不访问外网、不写入其他项目仓库。本技能包是自包含平铺结构：`SKILL.md`、`launch.ps1`、`stop.ps1`、`server.mjs`、`index.html` 等全部位于同一目录，整包解压/上传即可使用。
 
 ## 路径定位
 
@@ -39,8 +39,8 @@ if (-not $mon) { throw '未定位到本地会话观测台目录：请设置 LOCA
 ## 快速打开（不用每次发指令）
 
 1. **服务常驻**：首次运行 `launch.ps1`；如需每次登录后自动在后台可用，运行一次 `install-autostart.ps1`（在当前用户启动文件夹创建快捷方式，登录后静默启动；`uninstall-autostart.ps1` 可撤销）。
-2. **豆包内入口**：服务常驻后，在豆包右侧工作区标签页点击 `+` 打开 `http://127.0.0.1:47831/`；豆包右侧标签页随会话保留，切换任务会自动恢复。更顺手的固定入口是用豆包工作「工作台 → 创建/自定义工作台」把本技能设为预装技能并保存为个人工作台，之后从工作台列表一键进入即可。
-3. **被调用时**：若用户明确要求看板，先确保服务运行，再在右侧工作区打开/刷新 `http://127.0.0.1:47831/`；不要为了打开看板让用户每次手输启动指令。
+2. **豆包内入口**：服务常驻后，在豆包右侧工作区标签页点击 `+` 打开服务实际地址（默认 `http://127.0.0.1:47831/`；若目录下 `run\server.port` 记录了已通过健康检查的实际端口，则用 `http://127.0.0.1:<该端口>/`）；豆包右侧标签页随会话保留，切换任务会自动恢复。更顺手的固定入口是用豆包工作「工作台 → 创建/自定义工作台」把本技能设为预装技能并保存为个人工作台，之后从工作台列表一键进入即可。
+3. **被调用时**：若用户明确要求看板，先确保服务运行，再在右侧工作区打开/刷新服务实际地址（优先取 `launch.ps1` 输出的 `http://127.0.0.1:<实际端口>` 或 `run\server.port`，默认 `47831`）；不要为了打开看板让用户每次手输启动指令。
 
 ## 启动 / 停止 / 自检
 
@@ -51,9 +51,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\install-autostart.ps1"
 node "$mon\selftest.mjs"
 ```
 
-- `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:47831 pid=<pid>`；日志在 `logs\server.err.log`；自动探测 node（可用 `NODE_EXE` 覆盖）。
+- `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`；若已有本工具实例则输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`。默认端口 47831 被占用时默认快速失败并写 `logs\server.err.log`；在 `config.json` 设 `portAutoIncrement: true`（或 `LOCAL_SESSION_MONITOR_PORT_AUTO=1`）可让 `server.mjs` 有界顺延并写 `run\server.port`，`launch.ps1` / `report.mjs` 会自动发现实际端口。可选手动设置 `LOCAL_SESSION_MONITOR_PORT` 覆盖端口；自动探测 node（可用 `NODE_EXE` 覆盖）。
 - 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`。
-- `selftest.mjs` 只读生产服务，并用两个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击；隔离目录全部在系统临时目录 `local-session-monitor-*` 并在 `finally` 删除。
+- `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击；隔离目录全部在系统临时目录 `local-session-monitor-*` 并在 `finally` 删除。
 
 ## 四个分类（全部可点击开合）
 
@@ -92,7 +92,7 @@ node "$mon\report.mjs" --clear
 
 ## 刷新右侧工作区标签
 
-先读 `.skills\browser-operator\SKILL.md` 并用 `tool_search` 重取 `omni_device_use` schema，再绑定当前标签刷新 `http://127.0.0.1:47831/`；或直接用本机 headless Chromium 截图预览。不要将截图放进仓库。
+先读 `.skills\browser-operator\SKILL.md` 并用 `tool_search` 重取 `omni_device_use` schema，再绑定当前标签刷新服务实际地址（默认 `http://127.0.0.1:47831/`；若 `run\server.port` 记录了实际端口并健康则用该地址）；或直接用本机 headless Chromium 截图预览。不要将截图放进仓库。
 
 ## 维护红线
 

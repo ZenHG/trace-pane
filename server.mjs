@@ -26,14 +26,28 @@ const VERSION = '0.1';
 // ---------------------------------------------------------------- config
 let fileConfig = {};
 try { fileConfig = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); } catch {}
-const PORT = Number(process.env.LOCAL_SESSION_MONITOR_PORT || fileConfig.port || 47831);
+const BASE_PORT = Number(process.env.LOCAL_SESSION_MONITOR_PORT || fileConfig.port || 47831);
+// Default is fail-fast on the configured port. Optional bounded auto-increment
+// (config.portAutoIncrement or LOCAL_SESSION_MONITOR_PORT_AUTO=1) tries the next
+// ports on EADDRINUSE and publishes the actual port in run/server.port.
+const PORT_AUTO_ENV = process.env.LOCAL_SESSION_MONITOR_PORT_AUTO;
+const PORT_AUTO = PORT_AUTO_ENV !== undefined && String(PORT_AUTO_ENV).length
+  ? /^(1|true|yes|on)$/i.test(String(PORT_AUTO_ENV).trim())
+  : fileConfig.portAutoIncrement === true;
+const PORT_SCAN_MAX = Math.max(0, Math.min(
+  Number.isFinite(Number(fileConfig.portAutoIncrementMax)) ? Math.floor(Number(fileConfig.portAutoIncrementMax)) : 20,
+  100, Math.max(0, 65535 - BASE_PORT)));
+let PORT = BASE_PORT;
 // Repository monitoring is strictly opt-in: env or config.json only. When empty, the project/git
 // collectors are skipped and no local repository path is ever probed, logged or exposed.
 const REPO = String(process.env.LOCAL_SESSION_MONITOR_REPO || (typeof fileConfig.repo === 'string' ? fileConfig.repo : '') || '').trim();
 const HISTORY_POINTS = Number(fileConfig.historyPoints || 60);
 const STATE_DIR = path.join(__dirname, 'state');
 const STATE_PATH = path.join(STATE_DIR, 'session-metrics.json');
+const RUN_DIR = path.join(__dirname, 'run');
+const PORT_FILE_PATH = path.join(RUN_DIR, 'server.port');
 fs.mkdirSync(STATE_DIR, { recursive: true });
+fs.mkdirSync(RUN_DIR, { recursive: true });
 
 // Category registry (single source: config.json). Every category is collapsible;
 // only open `lazy` categories trigger their on-demand collectors (shell / git / models / hardware).
@@ -2809,25 +2823,93 @@ function startPolling(fn, ms) {
 }
 
 // ---------------------------------------------------------------- boot
-loadPersistedState();
-addEvent('system', `看板已启动 · v${VERSION} · http://127.0.0.1:${PORT}`);
+function writePortFile() {
+  const data = JSON.stringify({
+    port: PORT, basePort: BASE_PORT, pid: process.pid, autoIncrement: PORT_AUTO,
+    url: `http://127.0.0.1:${PORT}`, startedAt: new Date().toISOString(),
+  }) + '\n';
+  const tmpPath = `${PORT_FILE_PATH}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, data, 'utf8');
+    try { fs.renameSync(tmpPath, PORT_FILE_PATH); }
+    catch { fs.writeFileSync(PORT_FILE_PATH, data, 'utf8'); try { fs.unlinkSync(tmpPath); } catch {} }
+  } catch (e) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    console.error('[monitor] failed to write run/server.port:', e?.message || e);
+  }
+}
+function cleanupPortFile() {
+  try {
+    const cur = JSON.parse(fs.readFileSync(PORT_FILE_PATH, 'utf8'));
+    if (cur?.pid === process.pid) fs.unlinkSync(PORT_FILE_PATH);
+  } catch {}
+}
+function probeExistingMonitor(port) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout: 500 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { if (body.length < 4096) body += c; });
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(body);
+          resolve(j?.ok === true && j?.service === 'local-session-monitor' ? j : null);
+        } catch { resolve(null); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+  });
+}
+process.on('exit', cleanupPortFile);
 
-startPolling(pollTraj, 500);
-startPolling(cacheWatchTick, 1000);
-setTimeout(() => { autoCheckCatalog({ wait: false }).catch(() => null); }, 150);
-setInterval(() => { autoCheckCatalog({ wait: false }).catch(() => null); }, 5000);
-setInterval(() => { try { persistState(); persistCacheWatchState(); } catch {} }, 15000);
-setInterval(pruneTasks, 30000);
+let listenIndex = 0;
+let handlingAddrInUse = false;
+function startApp() {
+  loadPersistedState();
+  addEvent('system', `看板已启动 · v${VERSION} · http://127.0.0.1:${PORT}`);
+  startPolling(pollTraj, 500);
+  startPolling(cacheWatchTick, 1000);
+  setTimeout(() => { autoCheckCatalog({ wait: false }).catch(() => null); }, 150);
+  setInterval(() => { autoCheckCatalog({ wait: false }).catch(() => null); }, 5000);
+  setInterval(() => { try { persistState(); persistCacheWatchState(); } catch {} }, 15000);
+  setInterval(pruneTasks, 30000);
+}
 
 server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`[monitor] port ${PORT} already in use`);
-    process.exit(2);
+  if (err.code === 'EADDRINUSE' && !handlingAddrInUse) {
+    handlingAddrInUse = true;
+    const busyPort = PORT;
+    probeExistingMonitor(busyPort).then((existing) => {
+      handlingAddrInUse = false;
+      if (existing) {
+        console.log(`[monitor] already running at http://127.0.0.1:${busyPort} pid=${existing.pid}`);
+        process.exit(0);
+      }
+      if (PORT_AUTO && listenIndex < PORT_SCAN_MAX) {
+        listenIndex += 1;
+        const nextPort = BASE_PORT + listenIndex;
+        console.error(`[monitor] port ${busyPort} already in use, trying ${nextPort}`);
+        PORT = nextPort;
+        server.listen(PORT, '127.0.0.1');
+        return;
+      }
+      if (PORT_AUTO) console.error(`[monitor] ports ${BASE_PORT}-${BASE_PORT + PORT_SCAN_MAX} already in use (set config.json portAutoIncrementMax or LOCAL_SESSION_MONITOR_PORT)`);
+      else console.error(`[monitor] port ${busyPort} already in use (set config.json portAutoIncrement=true or LOCAL_SESSION_MONITOR_PORT to use another port)`);
+      process.exit(2);
+    }).catch((e) => {
+      console.error('[monitor] failed to resolve port conflict:', e?.message || e);
+      process.exit(2);
+    });
+    return;
   }
   console.error('[monitor] server error:', err);
 });
-server.listen(PORT, '127.0.0.1', () => {
+server.on('listening', () => {
+  writePortFile();
   console.log(`[monitor] pid=${process.pid} listening http://127.0.0.1:${PORT} version=${VERSION}`);
+  startApp();
 });
+server.listen(PORT, '127.0.0.1');
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
