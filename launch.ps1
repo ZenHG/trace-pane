@@ -64,7 +64,10 @@ if (-not $node -or -not (Test-Path -LiteralPath $node)) {
     if ($cand -and (Test-Path -LiteralPath $cand)) { $node = $cand; break }
   }
 }
-if (-not $node -or -not (Test-Path -LiteralPath $node)) { throw 'node.exe not found: install Node.js or set NODE_EXE' }
+if (-not $node -or -not (Test-Path -LiteralPath $node)) { throw 'NODE_NOT_FOUND：未找到 Node.js（需要 18 及以上）。请从 https://nodejs.org/ 安装 LTS 后重试，或设置 NODE_EXE 指向 node.exe 的完整路径。' }
+$nodeMajor = 0
+try { $nodeMajor = [int](& $node -p "process.versions.node.split('.')[0]" 2>$null) } catch { $nodeMajor = 0 }
+if ($nodeMajor -lt 18) { throw "NODE_VERSION_TOO_OLD：当前 Node.js 版本过低（$(& $node -v)），需要 18 及以上。请升级 Node.js 或设置 NODE_EXE。" }
 $server = Join-Path $dir 'server.mjs'
 if (-not (Test-Path -LiteralPath $server)) { throw "server.mjs not found: $server" }
 New-Item -ItemType Directory -Force -Path (Join-Path $dir 'logs'), (Join-Path $dir 'run'), (Join-Path $dir 'state') | Out-Null

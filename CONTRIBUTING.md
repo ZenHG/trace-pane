@@ -9,7 +9,7 @@ Thanks for improving Trace Pane. / 感谢参与本地会话观测台。
 - Preserve honest labels: read vs estimate vs stale vs unknown must remain explicit; never fabricate balance, context usage, multipliers, or real-time status.
 - Do not change collection/calculation/decision logic together with copy-only changes without documenting it in `CHANGELOG.md`.
 - Never commit `state/`, `logs/`, `run/`, `dist/`, `.env*`, private keys, local usernames/profile directories, or private repository paths.
-- Keep the skill release ZIP structure: 16 flat files with `SKILL.md` at the root (see `RELEASE_MANIFEST.md`).
+- Keep the skill release ZIP structure: 17 flat files (`SKILL.md` + `assets/icon.png` + 15 root files) with `SKILL.md` at the root (see `RELEASE_MANIFEST.md`); rebuild with `npm run pack`.
 
 ## Development workflow / 开发流程
 
@@ -18,10 +18,13 @@ Thanks for improving Trace Pane. / 感谢参与本地会话观测台。
 npm run check
 npm run hygiene
 
-# 2. Optional local pre-commit hook
+# 2. Rebuild the uploadable skill package (dist/trace-pane/ + dist/trace-pane-skill-V0.1.zip)
+npm run pack
+
+# 3. Optional local pre-commit hook
 npm run hooks
 
-# 3. Full environment self-test on the current Windows host
+# 4. Full environment self-test on the current Windows host
 node selftest.mjs
 ```
 

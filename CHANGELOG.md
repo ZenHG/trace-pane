@@ -2,6 +2,25 @@
 
 当前公开版本号固定为 **V0.1**；正式发布后的更新再递增版本号。
 
+## 开源发布后查缺补漏（2026-12-29，仍属 V0.1）
+
+### 安装与发现
+
+- **修复 `SKILL.md`「路径定位」代码块**：原实现把候选目录当父目录枚举子项再拼接 `launch.ps1`，在全新克隆、`dist\trace-pane` 布局以及开发机上均解析不到 `$mon`（实测 `RESOLVED_MON=[]`）；现改为直接校验候选目录自身是否包含 `launch.ps1`，顺序为 `TRACE_PANE_HOME` → 当前工作目录（含 `dist\trace-pane`）→ `%USERPROFILE%\trace-pane`（含 `dist\trace-pane`）→ 豆包 `.user_skills\trace-pane` → 工作区 `trace-pane`；移除写死的开发机路径 `H:\trace-pane`；探测失败时抛出可执行的补救提示，并注明 `.user_skills` 只有 `SKILL.md` 时的处理方法。
+- **`SKILL.md` 新增「首次使用（Agent 检查顺序）」**：确认 Windows + Node.js 18+（缺失时引导从 nodejs.org 安装 LTS 或设置 `NODE_EXE`）→ 定位 `$mon` → 运行 `launch.ps1` 读取 `MONITOR_STARTED` / `MONITOR_ALREADY_RUNNING` 实际端口 → 在右侧标签打开并用 `/api/health` 确认。
+- **`SKILL.md` frontmatter**：`description` 改为面向用户自然问法的触发描述（129 字符 ≤ 300，保留「非官方独立工具」），新增 `metadata.icon: ./assets/icon.png`；新增 `assets/icon.png`（512×512 PNG，约 322KB，透明圆角，中性双栏观测面板图形，不含豆包/Doubao 标识）。
+- **`launch.ps1`**：缺失 Node.js 或主版本低于 18 时抛出中文错误（`NODE_NOT_FOUND` / `NODE_VERSION_TOO_OLD`），提示从 https://nodejs.org/ 安装或设置 `NODE_EXE`。
+- **README（中/英）** 新增「环境要求」「普通用户：3 步安装（推荐）」：写明 Windows + Node.js 18+ 先决条件、Releases 下载 ZIP、豆包「插件·技能·伙伴 → 技能 → + 添加 → 上传技能」上传路径（ZIP 或解压文件夹，根目录直接有 `SKILL.md`）与 `/`、`@` 调用方式；更正原「把 `SKILL.md` 设为预装技能」的歧义表述为「把已安装的本地会话观测台技能加入工作台」。
+- **新增 `pack.mjs`（`npm run pack`）**：零依赖把 17 个交付文件复制到 `dist/trace-pane/` 并写出根级 `dist/trace-pane-skill-V0.1.zip`，随后逐文件校验一致性；修复「文档指向 `dist\trace-pane-skill-V0.1.zip`，但公开仓库既没有 `dist/` 也没有生成命令」的断链。
+- **GitHub Release `v0.1.0`**：附件提供重建后的 `trace-pane-skill-V0.1.zip`（17 个条目、解压约 0.92MB、ZIP 约 0.52MB；此前的本地旧 ZIP 早于最后两次提交，含旧版 `server.mjs` / `index.html` 与过期文档，已作废重建）。
+
+### 文档一致性与门禁
+
+- 修正 `CHANGELOG.md`、`README.en.md`、`SKILL.md` 中残存的「通过本机 shell 执行自动保温」旧表述，统一为无 shell 的 `execFile` + 元字符拒绝 + `TRACE_PANE_DISABLE_KEEP_WARM` 硬开关；`README.en.md` 环境变量表补充 `TRACE_PANE_DISABLE_KEEP_WARM` 与自动保温无 shell 边界。
+- 交付文件数 16 → 17（新增 `assets/icon.png`），同步 `README.md`、`README.en.md`、`RELEASE_MANIFEST.md`、`CONTRIBUTING.md`、`.github/pull_request_template.md`、`hygiene.mjs`、`selftest.mjs`；`package.json` 增补 `pack` 脚本，`check` 纳入 `pack.mjs`。
+- `hygiene.mjs` 新增/更新门禁：`pack.mjs` 与 `assets/icon.png` 必需文件、`metadata.display_name / display_description / icon` 与图标 PNG 512×512 ≤500KB 校验、`package.json` 需有 `pack` 脚本、发布清单 17 文件校验；`selftest.mjs` 新增 SKILL 展示元数据与图标合规断言。
+- 自检结果如实记录：本轮 `npm run check` 通过；`npm run hygiene` 28 passed / 0 failed；`node selftest.mjs` 为 **154 passed / 6 failed**——6 项实时断言（模型链路、上下文双轨、首栏摘要、首卡双轨上下文、首卡模型名、模型卡采样对照）因测试时本会话最近一笔计费来自图片生成（`Seedream 5.5`，不在模型目录内）按设计输出「检测到模型路由/切换 / 窗口未知」，不满足「同模型不误报 / 占比 ≤100%」的固定断言；属实时数据耦合，不是代码回归。另：改动前基线为 158 passed / 1 failed（「进程命令行脱敏」探针因受限环境 WMI 读不到沙箱子进程 `CommandLine`），本轮重启服务后该探针通过；历史完整通过为 159 passed / 0 failed。
+
 ## V0.1 — 2026-12-29
 
 首个公开版本（本地开源工具 + 自包含自定义技能）。
@@ -21,7 +40,7 @@
 - 写接口（`POST /api/push`、`/api/cache/config`、`/api/catalog/refresh`）强制同源 `Origin/Referer`、`Sec-Fetch-Site` 校验、自定义头 `X-Trace-Pane: 1` 与 `Content-Type: application/json`，`OPTIONS` 预检直接 405 且不返回通配 CORS 头。
 - 请求体超限返回 413，非法 JSON/非对象返回 400，错误 Content-Type 返回 415。
 - 所有响应增加 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN`、`Cross-Origin-Resource-Policy: same-origin` 与 CSP。
-- 自动保温命令默认关闭；保存时清理 CR/LF/NUL 并限长 2000；UI 与文档均明确提示「通过本机 shell 执行，仅填写信任的命令」，并说明不是沙箱。
+- 自动保温命令默认关闭；保存时清理 CR/LF/NUL 并限长 2000；UI 与文档均明确提示「非沙箱，仅填写信任的命令」，并说明不是沙箱。（注：后续「自动保温命令执行收敛」已改为无 shell 的 `execFile` 方式，见下文；以该节为准。）
 
 ### 隐私与开源卫生
 

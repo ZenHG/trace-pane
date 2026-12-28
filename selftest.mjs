@@ -443,9 +443,17 @@ const sourceFiles = ['server.mjs', 'index.html', 'config.json', 'models.json', '
   const nm = (fm.match(/^name:\s*([a-z0-9-]+)\s*$/m) || [])[1] || '';
   const dm = (fm.match(/^description:\s*(.+)$/m) || [])[1] || '';
   check('SKILL.md 自包含技能包基础校验（根目录、name=trace-pane、description 1–300 字符、含非官方声明）',
-    nm === 'trace-pane' && dm.length >= 1 && dm.length <= 300 && /非官方/.test(skillText) &&
+    nm === 'trace-pane' && dm.length >= 1 && [...dm].length <= 300 && /非官方/.test(skillText) &&
     fs.existsSync(path.resolve(__dirname, 'launch.ps1')) && fs.existsSync(path.resolve(__dirname, 'server.mjs')),
-    `name=${nm} desc=${dm.length} chars`);
+    `name=${nm} desc=${[...dm].length} chars`);
+  const iconRel = (fm.match(/^\s+icon:\s*(.+)$/m) || [])[1]?.trim() || '';
+  const iconBuf = fs.existsSync(path.resolve(__dirname, 'assets', 'icon.png')) ? fs.readFileSync(path.resolve(__dirname, 'assets', 'icon.png')) : null;
+  const iconPng = !!iconBuf && iconBuf.length >= 24 && iconBuf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const iconDim = iconPng ? `${iconBuf.readUInt32BE(16)}x${iconBuf.readUInt32BE(20)}` : 'missing';
+  check('SKILL.md 展示元数据与图标合规（metadata.display_name/display_description/icon，PNG 512×512 ≤500KB）',
+    /^\s+display_name:\s*\S+/m.test(fm) && /^\s+display_description:\s*\S+/m.test(fm) &&
+    iconRel === './assets/icon.png' && iconPng && iconDim === '512x512' && iconBuf.length <= 500 * 1024,
+    `icon=${iconRel || '—'} ${iconDim} ${iconBuf ? iconBuf.length : 0} bytes`);
 }
 const dirty = sourceFiles.filter((f) => OLD_APP_RE.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
 check(`监控源码 / 配置 / 目录 / 文档不含非豆包痕迹（${sourceFiles.length} 个交付文件全扫）`, dirty.length === 0, dirty.length ? `dirty=${dirty.join(',')}` : `scanned ${sourceFiles.length} files`);

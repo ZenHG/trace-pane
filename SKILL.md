@@ -1,9 +1,10 @@
 ---
 name: trace-pane
-description: 启动、停止或查看本地会话观测台（Trace Pane，V0.1），适配豆包桌面端：上下文双轨、当前模型与发送记录采样（前端日志）、思考强度、真实额度消耗、模型目录保鲜、热缓存参考与自动保温、工程与硬件按需采样。用于查看豆包会话用量、模型、额度、缓存或启停与自检本地看板；非官方独立工具。
+description: 查看或启停豆包桌面端本地会话观测台（Trace Pane，非官方独立工具）：当用户问豆包当前上下文用了多少、窗口还剩多少、现在是什么模型、思考强度多少、本轮消耗多少额度点数、额度日志、热缓存是否快过期、模型倍率目录，或要打开/刷新/停止/自检本地看板时使用。
 metadata:
   display_name: 本地会话观测台
   display_description: 零依赖本地只读看板：上下文双轨、模型、额度、缓存与资源占用。
+  icon: ./assets/icon.png
 ---
 
 # 本地会话观测台（Trace Pane · V0.1）
@@ -14,21 +15,42 @@ metadata:
 
 ## 路径定位
 
-优先用环境变量 `TRACE_PANE_HOME`；否则按顺序探测本机常见位置。若本技能被安装在其它目录，直接把 `$mon` 设为**包含本 SKILL.md 的目录**即可。
+优先用环境变量 `TRACE_PANE_HOME`；否则按顺序探测本机常见位置。**每个候选目录都必须自身包含 `launch.ps1`**（不是它的子目录）。若完整技能包被解压/安装到其它目录，把 `$mon` 直接设为**同时包含本 SKILL.md 与 `launch.ps1` 的目录**；探测不到时向用户确认技能包/仓库所在目录，不要反复盲试。
 
 ```powershell
 # 豆包工作 PowerShell 可能不继承系统 PATH，先合并注册表 PATH
 $env:PATH = ((@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) | Where-Object { $_ }) -join ';') + ';' + $env:PATH
 
 $mon = $env:TRACE_PANE_HOME
+if ($mon -and -not (Test-Path -LiteralPath (Join-Path $mon 'launch.ps1'))) { $mon = $null }
 if (-not $mon) {
-  foreach ($c in @('H:\trace-pane', (Join-Path $env:USERPROFILE 'trace-pane'), "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane", "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\user_skills\trace-pane")) {
-    $hit = Get-ChildItem -Path $c -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'launch.ps1') } | Select-Object -First 1
-    if ($hit) { $mon = $hit.FullName; break }
+  $cands = @(
+    (Get-Location).Path,
+    (Join-Path (Get-Location).Path 'dist\trace-pane'),
+    (Join-Path $env:USERPROFILE 'trace-pane'),
+    (Join-Path $env:USERPROFILE 'trace-pane\dist\trace-pane'),
+    "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\.user_skills\trace-pane",
+    "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane",
+    "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane\dist\trace-pane"
+  )
+  foreach ($c in $cands) {
+    foreach ($d in @(Get-Item -Path $c -ErrorAction SilentlyContinue)) {
+      if ($d -and (Test-Path -LiteralPath (Join-Path $d.FullName 'launch.ps1'))) { $mon = $d.FullName; break }
+    }
+    if ($mon) { break }
   }
 }
-if (-not $mon) { throw '未定位到本地会话观测台目录：请设置 TRACE_PANE_HOME 或把 $mon 设为包含本 SKILL.md 的目录' }
+if (-not $mon) { throw '未定位到本地会话观测台目录：请把完整技能包（含 SKILL.md 与 launch.ps1，来自 Releases 的 ZIP 或仓库 dist\trace-pane）解压到任意目录，再设置 TRACE_PANE_HOME 或把 $mon 设为该目录' }
 ```
+
+> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.1.zip` 解压到独立目录（例如 `%USERPROFILE%\trace-pane`），再设置 `TRACE_PANE_HOME` 指向该目录。
+
+## 首次使用（Agent 检查顺序）
+
+1. 确认环境：Windows + 豆包桌面端；本机需要 Node.js 18 及以上（`node -v` 检查；缺失时提示用户从 https://nodejs.org/ 安装 LTS，或设置 `NODE_EXE` 指向已有 node.exe）。
+2. 按上一节定位 `$mon`，确认 `$mon\launch.ps1` 与 `$mon\server.mjs` 存在。
+3. 运行 `launch.ps1`，从输出读取实际地址：`MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>` 或 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`；失败时把 `logs\server.err.log` 末尾展示给用户。
+4. 在右侧工作区标签打开该地址；`GET /api/health` 返回 `ok: true` 即就绪。
 
 ## 何时使用
 
@@ -39,7 +61,7 @@ if (-not $mon) { throw '未定位到本地会话观测台目录：请设置 TRAC
 ## 快速打开（不用每次发指令）
 
 1. **服务常驻**：首次运行 `launch.ps1`；如需每次登录后自动在后台可用，运行一次 `install-autostart.ps1`（在当前用户启动文件夹创建快捷方式，登录后静默启动；`uninstall-autostart.ps1` 可撤销）。
-2. **豆包内入口**：服务常驻后，在豆包右侧工作区标签页点击 `+` 打开服务实际地址（默认 `http://127.0.0.1:47831/`；若目录下 `run\server.port` 记录了已通过健康检查的实际端口，则用 `http://127.0.0.1:<该端口>/`）；豆包右侧标签页随会话保留，切换任务会自动恢复。更顺手的固定入口是用豆包工作「工作台 → 创建/自定义工作台」把本技能设为预装技能并保存为个人工作台，之后从工作台列表一键进入即可。
+2. **豆包内入口**：服务常驻后，在豆包右侧工作区标签页点击 `+` 打开服务实际地址（默认 `http://127.0.0.1:47831/`；若目录下 `run\server.port` 记录了已通过健康检查的实际端口，则用 `http://127.0.0.1:<该端口>/`）；豆包右侧标签页随会话保留，切换任务会自动恢复。更顺手的固定入口是先在豆包「插件·技能·伙伴 → 技能 → + 添加 → 上传技能」安装完整技能包（ZIP 或文件夹），再在「工作台 → 创建/自定义工作台」把已安装的「本地会话观测台」技能加入并保存为个人工作台，之后从工作台列表一键进入即可（只上传 SKILL.md 一个文件不会带上 `launch.ps1` 等运行文件）。
 3. **被调用时**：若用户明确要求看板，先确保服务运行，再在右侧工作区打开/刷新服务实际地址（优先取 `launch.ps1` 输出的 `http://127.0.0.1:<实际端口>` 或 `run\server.port`，默认 `47831`）；不要为了打开看板让用户每次手输启动指令。
 
 ## 启动 / 停止 / 自检
@@ -69,7 +91,7 @@ node "$mon\selftest.mjs"
 - **上下文用量双轨**：豆包「上下文用量」真值来自消息 `ext.context_window_usage`，仅存在于聊天页前端内存，本地不可读；首卡固定显示真值位「本地不可读」，主数字是带 `≈` 的本地轨迹重建估算（经验口径），不是服务端数值。超窗显示 `≈ ≥W / W · 估算超窗`，保留 `rawUsedTokens/rawPct`，不做 100% 截平或伪截断计数；估算超过窗口后，仅当更新的用户轮到达才从该最近用户轮重新累计（UI 称「估算起点前移（本地重建口径，非豆包真实压缩/截断）」，折叠说明注明不代表豆包真实压缩/截断）。首卡统计行统一为「窗口内活跃轨迹 N 条 · 整会话共 M 条事件」，明确是轨迹事件而非消息条数；整会话可见内容累计仅用于构成分析，不等于当前上下文窗口用量。若当前选择 / 最近发送 / 最近计费模型不一致，首卡标「检测到模型路由/切换」并展示差异；三方齐全且一致时显示「当前选择、最近发送、最近计费一致」，缺少一方时显示「已核对项一致（缺少：…）」；上下文窗口仍按最近计费/发送模型目录窗口重算（实际模型未命中目录则窗口未知）。
 - **思考强度 / 发送记录采样（前端日志） / 真实额度**：来自豆包前端日志实读；发送记录采样（前端日志）按当前会话取最近发送（无记录时按条件回退最近一次并标注），仅代表前端发送记录，不等同服务端实际推理模型；采样键与菜单标称不一致时如实标出；采样与当前选择、计费模型做归一化对照。首卡 KPI 为「最近计费轮消耗」（取本会话最近计费轮 `latestCharged`；其后免费/0 点最新轮仍单独标注）；额度尚未扫描到日志时显示「暂无额度日志」；额度本地估算显示「估算额度点（仅本地换算，非真实点数）」；消耗卡列「全部日志中最近一条（可能属于其它会话）」。真实余额「本地不可读（日志不含余额）」，以豆包「额度管理 / 常用-用量」为准。
 - **热缓存与 TTFT**：默认参考 TTL 180s / 预警 45s 是本地经验值（非豆包官方缓存时长），状态使用模糊措辞，不显示精确倒计时；TTFT 为发送到首段回复的本地估算（按用户消息到首条助手消息间隔估算），均非豆包官方指标。
-- **自动保温**：默认关闭；开启后会在本机 shell 执行用户填写的命令（15s 超时、带冷却/上限）。不是沙箱，只填信任的命令；商店/公开上架版建议不启用。
+- **自动保温**：默认关闭；开启后以**无 shell 方式**执行单个本机可执行文件与参数（拒绝 `| & ; > < $ \`` 等 shell 元字符；15s 超时、带冷却/上限）。不是沙箱，只填信任的命令；商店/公开上架版建议不启用；设置 `TRACE_PANE_DISABLE_KEEP_WARM=1` 可硬性禁用。
 - **模型目录**：纯 Node 只读解析豆包启动器 IndexedDB；签名 + TTL 保鲜，失败保留上次有效目录并标 stale，从未成功才退回内置基线。
 - **隐私**：默认快照、`/api/health`、摘要与目录来源不输出本机用户名、Profile 目录、仓库绝对路径；按需工程栏进程命令行统一脱敏为 `…\文件名`。
 - **本地缓存与偏好（不改变口径）**：Local Storage 与前端日志目录清单由 `fs.watch` 事件失效并在最坏 2 秒兜底重扫，文件内容按 `size:mtime` 与偏移增量读取；`index.html` raw/gzip 按 stat 缓存且修改后刷新即生效；浏览器偏好新键 `tracePane.prefs.v1`（只读兼容上一代键 `traceLens.prefs.v1` 与更早的 `doubaoMonitor.prefs.v6`）；豆包栏按卡 diff 渲染，仅替换变化的卡片。上下文真值仍是本地不可读，主数字仍是带 `≈` 的本地重建估算，不是服务端数值。

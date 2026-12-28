@@ -18,8 +18,9 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check selftest.mjs && node --check report.mjs && node --check hygiene.mjs",
+    "check": "node --check server.mjs && node --check selftest.mjs && node --check report.mjs && node --check hygiene.mjs && node --check pack.mjs",
     "hygiene": "node hygiene.mjs",
+    "pack": "node pack.mjs",
     "hooks": "git config core.hooksPath .githooks",
     "test": "node selftest.mjs"
   },

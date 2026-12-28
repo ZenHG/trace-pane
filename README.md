@@ -10,7 +10,23 @@
 
 源码与文档保存在本仓库；运行期数据只写本目录 `state/`、`logs/`、`run/`（已排除在 Git 与发布包外），不访问外网、不写入其他项目仓库。
 
+## 环境要求
+
+- **Windows 10/11 + 豆包桌面端**：启动/停止脚本为 PowerShell，进程与硬件采样使用 Windows 原生接口（非 Windows 不可用）。
+- **Node.js 18 及以上**：服务端零 npm 依赖，但需要 Node 运行时；`launch.ps1` 会自动探测 `PATH`、`ProgramFiles\nodejs`、`%LOCALAPPDATA%\Programs\nodejs`，也可用 `NODE_EXE` 指定 `node.exe`。缺失或版本过低时会给出中文提示。
+- 无需 `npm install`；无头 Chromium/Edge 只在运行 `selftest.mjs` 时需要。
+
+## 普通用户：3 步安装（推荐）
+
+1. **下载技能包**：打开 [Releases](https://github.com/ZenHG/trace-pane/releases/latest) 下载 `trace-pane-skill-V0.1.zip`（也可以克隆仓库后执行 `npm run pack`，在 `dist\trace-pane\` 与 `dist\trace-pane-skill-V0.1.zip` 得到同样的包）。**不要只下载 `SKILL.md` 一个文件**——`launch.ps1`、`server.mjs`、`index.html` 等运行文件缺一不可。
+2. **上传到豆包**：打开豆包 → 左侧「插件·技能·伙伴」→「技能」→ 右上角「+ 添加」→「上传技能」→ 把 ZIP 拖进去（或直接选择解压后的 `trace-pane` 文件夹）。ZIP 根目录直接是 `SKILL.md`，符合豆包“压缩包或文件夹需包含 `SKILL.md`，且开头有 YAML 格式的技能名称和描述”的要求。
+3. **开始使用**：在任务输入框输入 `/` 或 `@`，搜索「本地会话观测台」或 `trace-pane` 选中（也可以直接说“打开本地会话观测台”）。技能被调用后会定位或启动本地服务，并把实际地址在右侧工作区标签打开；若提示缺少 Node.js，请先安装 [Node.js LTS](https://nodejs.org/) 再重试。
+
+> 升级或重装：在豆包「技能 → 管理」中替换或删除旧技能后重新上传新 ZIP。技能包共 17 个文件（`SKILL.md`、`assets/icon.png` 与 15 个根目录文件），`metadata.icon` 为可选的 512×512 PNG 图标；不配置图标也能上传和使用。
+
 ## 启动、快速打开与自动启动
+
+> 以下是**手动运行 / 开发者方式**；普通用户按上面 3 步上传技能即可，不需要自己敲命令。
 
 ```powershell
 # 启动（默认端口 47831；自动探测 node，可用 NODE_EXE 覆盖）
@@ -36,8 +52,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall-autostart.ps1
 
 1. 首次运行 `launch.ps1`；需要长期免启动命令时运行一次 `install-autostart.ps1`，之后登录即后台可用（仅当前用户启动文件夹快捷方式，`uninstall-autostart.ps1` 可撤销）。
 2. 服务常驻后，豆包右侧工作区标签页点击 `+` 输入 `http://127.0.0.1:47831/` 打开；豆包右侧标签页按会话保留，切换任务会自动恢复。
-3. 更顺手的固定入口：在豆包工作「工作台 → 创建/自定义工作台」把本项目自带的 `SKILL.md`（自包含技能包）设为预装技能并保存为个人工作台，之后从左上角工作台列表一键进入。
-4. 把技能发布目录 `dist\trace-pane\`（或对应 ZIP）上传为豆包自定义技能后，技能会引导 Agent 在需要时自动确保服务运行并打开右侧标签，无需用户手输启动指令（发布目录只含 16 个技能交付文件，不包含仓库治理文档）。
+3. 更顺手的固定入口：先在豆包「插件·技能·伙伴 → 技能 → + 添加 → 上传技能」安装完整技能包，再在「工作台 → 创建/自定义工作台」把已安装的「本地会话观测台」技能加入并保存为个人工作台，之后从工作台列表一键进入（只上传 `SKILL.md` 一个文件不会带上 `launch.ps1` 等运行文件）。
+4. 把 `npm run pack` 生成的 `dist\trace-pane\`（或 `dist\trace-pane-skill-V0.1.zip`，或 Releases 附件）上传为豆包自定义技能后，技能会引导 Agent 在需要时自动定位/启动服务并打开右侧标签，无需用户手输启动指令（发布目录只含 17 个技能交付文件，不包含仓库治理文档）。
 
 `report.mjs` 可推送构建/测试进度：
 
@@ -161,11 +177,12 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 - **双语文档**：`README.md`（简体中文）与 `README.en.md`（English）顶部互相链接；英文版覆盖启动、端口占用、分类、口径、接口、安全、开源卫生、自检与环境变量。
 - **商标与命名边界**：产品名与仓库名保持中性，不使用“豆包/Doubao”作为产品名、仓库名、LOGO 或图标；界面分类标题使用「当前会话 · 实时观测」，页脚显示非官方声明，“豆包”只出现在兼容对象与数据来源说明中。若未来进入豆包商店/插件审核，需企业账号与隐私政策 URL；自动保温的本机命令执行能力不建议进入商店版（当前开源本地版默认关闭、禁用 shell 语法并有环境变量硬开关）。
 - **版本记录**：见 `CHANGELOG.md`（当前公开版 V0.1；正式发布后的更新再递增版本号）。
-- **发布包清单**：见 `RELEASE_MANIFEST.md`（自包含技能 ZIP 保持 16 个文件平铺：源码/脚本/自包含 `SKILL.md`/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。仓库治理文件（`README.en.md`、`SECURITY.md`、`LICENSING.md`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING.md`、`package.json`、`hygiene.mjs`、`.gitattributes`、`.github/workflows/ci.yml`、`.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md`、`.githooks/pre-commit`）随 Git 仓库分发，不改变技能 ZIP 的运行文件集合。
-- **自包含技能包**：`SKILL.md` 位于技能发布目录根，与 `launch.ps1`、`server.mjs` 等同级；上传豆包自定义技能时，请把 `dist\trace-pane\` 的 16 个交付文件平铺打成 ZIP（或直接使用 `dist\trace-pane-skill-V0.1.zip`，`SKILL.md` 在 ZIP 根，`name: trace-pane`，`description` 143 字符 ≤ 300，整包远小于 16MB），不要把仓库根目录的治理文档一并打进去。包内脚本按“与 SKILL.md 同目录”自包含运行，无需依赖外部工作区。
+- **发布包清单**：见 `RELEASE_MANIFEST.md`（自包含技能 ZIP 保持 17 个交付文件：`SKILL.md`、`assets/icon.png`、源码/脚本/自动启动脚本/文档/许可证；排除 `state/`、`logs/`、`run/`、`dist/`、临时/截图/备份/私有配置）。仓库治理文件（`README.en.md`、`SECURITY.md`、`LICENSING.md`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING.md`、`package.json`、`hygiene.mjs`、`pack.mjs`、`.gitattributes`、`.github/workflows/ci.yml`、`.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md`、`.githooks/pre-commit`）随 Git 仓库分发，不改变技能 ZIP 的运行文件集合。
+- **自包含技能包**：`npm run pack`（`pack.mjs`，零依赖）把 17 个交付文件复制到 `dist\trace-pane\` 并写出根级 `dist\trace-pane-skill-V0.1.zip`（`SKILL.md` 在 ZIP 根，`name: trace-pane`，`description` 129 字符 ≤ 300，`metadata.display_name / display_description / icon` 齐全；图标 `assets/icon.png` 为 512×512 PNG、约 322KB ≤ 500KB；整包 17 个条目、解压约 0.92MB、ZIP 约 0.52MB，低于豆包上限 ZIP ≤ 16MB、条目 ≤ 1024、单文件 ≤ 2MB、解压总量 ≤ 16MB）。ZIP 不入库，正式附件随 [GitHub Release v0.1.0](https://github.com/ZenHG/trace-pane/releases) 提供；不要在 ZIP 里再套一层目录，也不要把仓库根目录的治理文档打进去。
+- **豆包技能规范对照**：按豆包开放平台技能开发规范，`name` 1–64 字符且全平台唯一，`description` 非空且 ≤ 300 字符；`metadata.display_name`（≤128 字符）、`metadata.display_description`（≤300 字符）、`metadata.icon`（`./` 开头、包内 PNG/JPG、512×512、≤500KB）为可选展示字段，缺省时使用 `name` / `description`。`icon` 不影响上传与运行，仅在技能列表/卡片上展示更完整；上架「豆包推荐」商店需要企业资质与平台审核，个人使用走「上传技能」即可。
 - **纯本地零依赖**：仅使用 Node 内置模块（`http/https/fs/path/os/zlib/crypto/child_process` 等），无 npm 包、无第三方源码拷贝；`package.json` 仅声明脚本与许可证，`dependencies` 为空，无需 `npm install`；无头 Chromium 仅用于自检（不随发布包分发）。
 - **开源卫生门禁**：`hygiene.mjs`（`npm run hygiene`）检查必需文件、双语 README 互链与章节、`SKILL.md` 元数据、MIT 许可证与中性署名及第三方权利声明、安全/许可/贡献文档、Issue/PR 模板与隐私/版本检查项、CI 仅执行离线门禁、`config.json` 默认 `repo` 为空、`.gitignore` 排除规则、`.gitattributes` 统一 LF、无 `.env`/私钥/私有模式与长数字 ID 残留，并拒绝在安全/贡献文档里出现未经验证的托管平台 URL；本地可用 `npm run hooks` 启用 `.githooks/pre-commit`，GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 执行 `npm run check` 与 `npm run hygiene`（`selftest.mjs` 依赖 Windows 本机 + 豆包桌面端 + 无头 Chromium，不在 CI 运行）。Issue 模板位于 `.github/ISSUE_TEMPLATE/`（允许空白 Issue，不预填假链接），PR 检查清单位于 `.github/pull_request_template.md`。
-- **洗净与隐私扫描**：`selftest.mjs` 对全部 16 个技能交付文件（含 `SKILL.md`、`LICENSE`、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、自动启动脚本）执行非豆包痕迹扫描（词表 base64 存放）与本机隐私模式扫描；`hygiene.mjs` 另对仓库治理文件与根目录文本做同类扫描，目录级做全量零命中复核。
+- **洗净与隐私扫描**：`selftest.mjs` 对全部 16 个文本交付文件（含 `SKILL.md`、`LICENSE`、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、自动启动脚本）执行非豆包痕迹扫描（词表 base64 存放）与本机隐私模式扫描，并单独校验 `assets/icon.png` 的格式、尺寸与体积；`hygiene.mjs` 另对仓库治理文件与根目录文本做同类扫描，目录级做全量零命中复核。
 - **发布决定与残余事项**：已采用中性名称「本地会话观测台 / Trace Pane」+ 非官方声明；GitHub 公开仓库 https://github.com/ZenHG/trace-pane 已建立并启用 Issues；版权采用中性署名 `trace-pane contributors` + `THIRD_PARTY_NOTICES.md` 第三方权利声明，不主张独占；自动保温保留但默认关闭并有高风险提示/门禁（公开商店上架版建议移除或改为白名单模板，公开范围的命令执行策略待评估）；公开上架技能或插件需企业资质，当前路径为本地开源工具 + 自包含自定义技能。
 
 ## 自检
@@ -179,9 +196,13 @@ npm run hygiene
 
 `node selftest.mjs` 面向当前 Windows 本机环境（只读生产服务 + 临时隔离实例 + 无头 Chromium）；`npm run check` 做脚本语法检查，`npm run hygiene` 做离线开源卫生门禁（零 npm 依赖，无需 `npm install`）。CI 只跑 `check` 与 `hygiene`；`selftest.mjs` 需要本机 Windows、豆包桌面端数据/Chromium 与已运行服务，不能在 Ubuntu CI 中替代。
 
-最近一次实测：**159 passed, 0 failed**（`npm run hygiene`：**27 passed, 0 failed**）。覆盖：
+历史完整通过实测：**159 passed, 0 failed**（当时的 `npm run hygiene`：**27 passed, 0 failed**）。本轮改动后实测：`npm run check` 通过、`npm run hygiene` **28 passed, 0 failed**（新增 SKILL 展示元数据与图标校验）；`node selftest.mjs` 为 **154 passed, 6 failed**（总数因新增图标断言 +1 为 160）：
+- 6 项均为实时数据耦合断言（模型链路、上下文双轨、首栏摘要、首卡双轨上下文、首卡模型名、模型卡采样对照）：测试时本会话最近一笔计费来自图片生成（`Seedream 5.5`，非对话模型、不在模型目录内），服务按设计输出「检测到模型路由/切换」「窗口未知」，因此不满足「同模型不误报 / 占比 ≤100%」的固定断言；当前会话恢复为对话模型计费后应回到通过，不是代码回归。
+- 另需留意「进程命令行脱敏」探针依赖 WMI 能读到子进程 `CommandLine`：改动前基线为 158 passed / 1 failed（受限于该环境的沙箱子进程不暴露命令行），本轮重启服务后该项通过，仍属环境耦合项。
 
-- 生产服务：health 0.1（含 `rssMB / heapUsedMB / gzip`）、安全与隐私回归（无 repo 字段/无本机路径、安全响应头、非法 Host 403、跨站 Origin 403、OPTIONS 405 且无 CORS 头、写接口缺少 `X-Trace-Pane` 403、非 JSON 415、200KB 请求体 413 且服务仍健康、路径穿越/state/logs 404、`doubao.note` 不含旧「100% 截平/估算触顶/capped/截断/压缩」口径）、gzip 实测（`/api/snapshot` 明文回退、gzip 明显更小、`Vary: Accept-Encoding`、首页 gzip）、四分类策略与默认快照轻量（不读硬件/工程/模型目录）、模型实读、发送记录采样（前端日志：1214 vs 1017）、思考强度（最高 level 7；档位映射按 `levels` 动态校验，isMax/isDefault 不硬编码，避免实时菜单变化导致误报）、真实额度消耗（按消息去重、分类型、余额本地不可读（日志不含余额）、覆盖率、`latestCharged` 最近计费轮不被其后的免费轮冲成 0、覆盖 `filesOnDisk/maxFiles`）、当前上下文用量双轨口径（`truth.available=false` + `field='ext.context_window_usage'` + `usedTokens=null`、`overWindow` / `state='over'`、`rawUsedTokens`/`rawPct` 保留、`boundaryResets` 整数、旧字段 `capped/resets/truncations/compacted` 已移除）、上下文构成、按需接口互不泄漏、live 模型目录（来源 / 签名 / 刷新 / 用时 / 解析器自检 `parseNote` / 发送记录采样（前端日志）对照 / 手动刷新 API）、16 个交付文件洗净与隐私回归守卫（含 `.gitignore` 排除项与默认 `config.json` repo 为空、`SKILL.md` 包结构基础校验：`name=trace-pane`、`description ≤ 300`、含非官方声明）+ 合成禁用词正反自检 + 除 CSS 指针属性外无 IDE 编辑器名残留守卫 + 长数字会话/消息 ID 守卫 + 可读性文案统一守卫（旧歧义文案清除、最近计费轮消耗/估算起点前移/发送记录采样（前端日志）/暂无额度日志/估算额度点/全部日志中最近一条等新口径落地）+ 模型链路按数据完整度输出 `route.label/missing` + 新增对抗用例（分块无 Content-Length 的 100KB 请求 413、JSON 顶层数组 400、真实子进程命令行反斜杠/正斜杠绝对路径脱敏、已配置 repo 时 API 只回传目录名且 git 错误/进程命令行不含绝对路径、隔离 A 轨迹追加感知延迟 ≤2.5s 实测约 0.47s）、头部版本徽标与 footer 均显示 V0.1、footer 含非官方/无关联声明；商标合规文案守卫（分类标题保持中性、真值徽标为「界面真值实读」、页头适配声明）。
+覆盖：
+
+- 生产服务：health 0.1（含 `rssMB / heapUsedMB / gzip`）、安全与隐私回归（无 repo 字段/无本机路径、安全响应头、非法 Host 403、跨站 Origin 403、OPTIONS 405 且无 CORS 头、写接口缺少 `X-Trace-Pane` 403、非 JSON 415、200KB 请求体 413 且服务仍健康、路径穿越/state/logs 404、`doubao.note` 不含旧「100% 截平/估算触顶/capped/截断/压缩」口径）、gzip 实测（`/api/snapshot` 明文回退、gzip 明显更小、`Vary: Accept-Encoding`、首页 gzip）、四分类策略与默认快照轻量（不读硬件/工程/模型目录）、模型实读、发送记录采样（前端日志：1214 vs 1017）、思考强度（最高 level 7；档位映射按 `levels` 动态校验，isMax/isDefault 不硬编码，避免实时菜单变化导致误报）、真实额度消耗（按消息去重、分类型、余额本地不可读（日志不含余额）、覆盖率、`latestCharged` 最近计费轮不被其后的免费轮冲成 0、覆盖 `filesOnDisk/maxFiles`）、当前上下文用量双轨口径（`truth.available=false` + `field='ext.context_window_usage'` + `usedTokens=null`、`overWindow` / `state='over'`、`rawUsedTokens`/`rawPct` 保留、`boundaryResets` 整数、旧字段 `capped/resets/truncations/compacted` 已移除）、上下文构成、按需接口互不泄漏、live 模型目录（来源 / 签名 / 刷新 / 用时 / 解析器自检 `parseNote` / 发送记录采样（前端日志）对照 / 手动刷新 API）、16 个文本交付文件洗净与隐私回归守卫 + `SKILL.md` 展示元数据（`display_name / display_description / icon`）与图标合规校验（PNG 512×512 ≤500KB）+ 其余守卫（含 `.gitignore` 排除项与默认 `config.json` repo 为空、`SKILL.md` 包结构基础校验：`name=trace-pane`、`description ≤ 300`、含非官方声明）+ 合成禁用词正反自检 + 除 CSS 指针属性外无 IDE 编辑器名残留守卫 + 长数字会话/消息 ID 守卫 + 可读性文案统一守卫（旧歧义文案清除、最近计费轮消耗/估算起点前移/发送记录采样（前端日志）/暂无额度日志/估算额度点/全部日志中最近一条等新口径落地）+ 模型链路按数据完整度输出 `route.label/missing` + 新增对抗用例（分块无 Content-Length 的 100KB 请求 413、JSON 顶层数组 400、真实子进程命令行反斜杠/正斜杠绝对路径脱敏、已配置 repo 时 API 只回传目录名且 git 错误/进程命令行不含绝对路径、隔离 A 轨迹追加感知延迟 ≤2.5s 实测约 0.47s）、头部版本徽标与 footer 均显示 V0.1、footer 含非官方/无关联声明；商标合规文案守卫（分类标题保持中性、真值徽标为「界面真值实读」、页头适配声明）。
 - 无头 Chromium 实测：footbar 显示「本机回环只读」且不泄露私有路径；宽版 1280 首卡 3 个 KPI（首字延迟 TTFT / 热缓存窗口 / 最近计费轮消耗，TTFT 注明发送到首段回复的本地估算）、摘要无思考/倍率、折叠细节含思考强度、`hero-more` 默认关闭且重绘保持展开、首卡模型名后直接显示实读采样版本 `DeepSeek V4.1 Flash 1017` 且无告警徽标；首卡双轨上下文含「豆包上下文用量 / 本地不可读」、`≈` 主数字、进度条与 70%/85% 阈值、统计行「窗口内活跃轨迹 N 条 · 整会话共 M 条事件」仅两个 `.stat-n` 高亮（无「次截断 / 最近压缩 / 截平」）、折叠说明「估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断」、发送记录采样（前端日志）注明仅代表前端发送记录不等同服务端实际推理模型；热缓存守卫含 `data-cache-ttl` / `data-cache-warn` 输入与 4 个预设、模糊状态文案、口径含「非豆包官方缓存时长」、命令执行边界提示且无精确倒计时；**CDP 网络边界合成快照实测**：超窗渲染显示 `≈ ≥300.0K / 300.0K · 估算超窗`（无 100% / 截断计数 / 截平、真值标本地不可读、2 个统计数），真值 58.7K/300K 合成时切换为无 `≈` 主数字 19.6% 且本地估算 11.4K/3.8% 降为参考行；**CDP 热缓存面板实测**：点击 120s 预设拦截到 POST `{ttlSec:120,warnBeforeSec:30}`（带 `X-Trace-Pane: 1`）、回填输入框 120、toast「参考热窗已更新」；CDP 真实点击四栏开合与懒加载、点击「刷新目录」按钮并出现 toast、模型卡 8 家族、「解析器自检：结构校验通过」与发送记录采样（前端日志）对照框；**采样频率面板实测**：默认胶囊 `实时 · 1s` 且面板收起 → 点击打开（5 预设 + 自定义 + 应用 + 资源统计）→ 点预设 2s（胶囊 `轮询 · 2s`、`prefs.rateMs=2000`、toast）→ 自定义填 3 秒生效并持久化 → 越界 0.1 / 9999 被拒绝且频率与 prefs 不变 → 拦截 `fetch` 计数：3s 档 3.4 秒内仅 1 次 `/api/snapshot`、1s 档 3.4 秒内 3 次 → 点面板外 / Esc 收起 → 模拟后台隐藏：胶囊 `后台暂停`、2.3 秒内 0 请求，切回恢复 `实时 · 1s` 并立即补刷；宽 1280 / 390 窄版四栏全开无横向溢出（窄版 `.kpis` 3 列、`.usage-grid` 单列）；**渲染优化与偏好迁移实测**：合成冻结快照连续轮询 ≥2 次后，未变化的上下文构成 / 额度 / 趋势卡仍保留原 DOM 节点（按卡 diff，不整栏重建）且 `details` 折叠保持；仅旧键 `doubaoMonitor.prefs.v6` 或上一代键 `traceLens.prefs.v1` 存在时仍恢复展开与频率，任一设置变更后写入新键 `tracePane.prefs.v1` 且不删除旧值；截图改存 `%TEMP%\trace-pane-ui-*` 并在 `finally` 删除。
 - 隔离实例 A（目录夹具 + 日志夹具 + 轨迹夹具）：`index.html` 修改后无需重启即生效（raw/gzip 缓存随 stat 失效，gzip 与明文均返回新内容）且保持 `no-store` / `Vary`；目录夹具 live 解析、采样不一致（1214 vs 1017）、思考强度取当前会话最新**完整**发送并忽略残缺事件、额度去重（同消息 4.28→39.35 取最新）、多套餐拆分（活动赠送 + 体验套餐）、免费轮 + 已减免轮、付费额度、最新消息为 0 点已减免轮（M6）时 `latest=M6` 而 `latestCharged=M3`（12.5 点付费）、跨会话隔离与 outsideCurrent、增量扫描只读新增字节后 `latest/latestCharged` 同步指向 M5 且 fs.watch 失效下追加感知约 0.2–0.3s（断言 ≤1.8s）、乱序旧更新被忽略；目录签名未变复用 → 夹具变更（新增模型 + 倍率 0.08x→0.15x）自动刷新 → force 强制重读 → **结构不符夹具（条目缺键 / 有键但全缺窗口与档位）ok:false + 结构校验提示 + 保留 4 模型 / Kimi 0.15x + stale** → 损坏 JSON 夹具 stale 保留 → 恢复后 0.02x 且 `parseNote` 恢复；模型切换（Kimi 窗口 1k、思考强度 stale、采样对照降为「暂无法对照」，Local Storage 目录清单 fs.watch 失效约 0.3s 感知）；推送与摘要（含最近计费轮 + 其后免费轮单列 + 真值本地不可读）；未知模型键（不伪造倍率/版本）；**模型链路对照**：当前会话发送 + 最近计费模型与当前选择一致不误报；切换模型但未发送/计费 → 检测到模型路由/切换并按最近计费模型窗口（DeepSeek 500）重算；本会话发送+计费确认 Kimi 后恢复一致并切到 Kimi 1000；**热缓存参考 TTL**：`ttlSource='config-experience'`、下限夹取 15/5、上界夹取 3600/3600、状态 `warm/cooling/cold` 对应模糊标签「温 / 可能将冷 / 可能已冷」且注明非豆包官方缓存时长、自动保温命令实际执行落盘；**上下文 10 步**（① 100/500=20% ok；② +300 → 400=80% warn；③ 单轮超窗 raw 700 → used=500、state=over、overWindow=true、不丢事件、4 活跃；④ 追加用户轮 → 估算起点前移到 #4、100/500=20%、boundaryResets=1；⑤ 同轮 250/500=50%；⑥ 同轮超窗 raw 1250 → used=500、rawPct=250%、over、活跃 3、整会话 1950；⑦ 切 Kimi 1000 重放 → 1000/1000、raw 1250、rawPct=125%、over、重置 1 次；⑦b 再追加用户轮 → 25/1000=2.5%、重置 2 次解除；⑧ 未命中模型窗口未知、pct=null、保留整会话 1975；⑨ 新会话清空 25 tok、额度隔离；⑩ 切回 DeepSeek 窗口 500 → 25/500=5% ok）。
 - 可选端口顺延与发现：端口被非本工具服务占用（即使返回 `ok:true`）时自动顺延到下一端口并写 `run/server.port`；`report.mjs` 读取端口文件推送；`launch.ps1` 识别已运行实例并输出实际端口；`server.mjs` 不重复启动同工具实例；关闭自动顺延时快速失败退出 2。
@@ -218,11 +239,11 @@ npm run hygiene
 - 模型目录 live 解析只读取本机 IndexedDB 当前内容；若豆包版本更换存储格式或菜单结构，解析器会做结构校验并在失败时给出扫描统计与「需要更新解析器」提示，目录降级为 stale（保留上次有效目录 / 打包基线），此时需要更新解析器后点「↻ 刷新目录」。
 - 额度日志覆盖面：实测本机 `User Data` 当前存在 4 个前端日志（`saman_frontend_2026.1227.0.log` / `1228.0` / `1229.0` / `1229.1`，豆包按天滚动并可能同日分卷、旧文件由客户端自行清理），已全部扫描（`coverage.filesOnDisk === fileCount`）；后端 `saman_*.log` 中 `commerce_usage_data_v1` 命中数为 0，额度事件只在日志尾部或前端日志中可读，日志很早的轮次若已滚出文件就无法再统计（不是查不到，而是本机只保留了这些）。扫描文件上限已放宽到 14 个（`LOG_SCAN_MAX_FILES`），UI 会显示「已全部覆盖」或「仅扫描最近 N 个（上限 M）」。
 - 资源占用数字是在本机空闲态 20 秒与 25 次请求上实测的，不是长期平均值；对话生成中（前端日志持续追加、轨迹频繁写入）或展开硬件栏采样时 CPU 会短暂升高。后台暂停依赖浏览器 `visibilitychange`（标准行为，无头环境用覆盖 `document.hidden` + 派发事件模拟验证）。轨迹嵌套目录新增文件最多延迟 15 秒兜底发现；若未来豆包把新建会话放进不改根目录 mtime 的嵌套路径，可调低兜底扫描间隔。
-- 目录清单缓存依赖 `fs.watch` 事件失效（2 秒 TTL 兜底）；在事件延迟或丢失的文件系统上，新日志/模型选择变化最慢可能在兜底窗口内才被感知。`selftest.mjs` 与本机环境耦合明显：要求生产服务在线、Windows 本机豆包数据（Local Storage/前端日志/轨迹/启动器 IndexedDB）、无头 Chromium/Edge 以及当前模型菜单与实时日志结构；隔离夹具保证确定性分支，实时断言只校验结构不变量，CI 因此仅运行离线 `check` + `hygiene`。
+- 目录清单缓存依赖 `fs.watch` 事件失效（2 秒 TTL 兜底）；在事件延迟或丢失的文件系统上，新日志/模型选择变化最慢可能在兜底窗口内才被感知。`selftest.mjs` 与本机环境耦合明显：要求生产服务在线、Windows 本机豆包数据（Local Storage/前端日志/轨迹/启动器 IndexedDB）、无头 Chromium/Edge 以及当前模型菜单与实时日志结构；隔离夹具保证确定性分支，实时断言只校验结构不变量，但仍依赖当前会话最近一次计费/发送为对话模型（若最近计费来自图片生成等非对话模型，会按设计显示「检测到模型路由/切换」「窗口未知」并让 6 项固定断言失败），也依赖 Windows WMI 能读到子进程命令行（受限环境下「进程命令行脱敏」探针会失败）。CI 因此仅运行离线 `check` + `hygiene`。
 
 ## 维护红线
 
-1. 适配对象仅为豆包桌面端：不出现任何非豆包来源；源码 / 文档 / 自检统一由洗净守卫与隐私守卫扫描（16 个交付文件 + 目录全量零命中；词表以 base64 存放，避免把禁用名写回源码）。
+1. 适配对象仅为豆包桌面端：不出现任何非豆包来源；源码 / 文档 / 自检统一由洗净守卫与隐私守卫扫描（16 个文本交付文件 + 图标校验 + 目录全量零命中；词表以 base64 存放，避免把禁用名写回源码）。
 2. 源码与文档保存在本开源仓库；运行期 `state/`、`logs/`、`run/`、`dist/` 不入库；默认不读取或写入任何其他项目仓库。
 3. 所有大栏可点击开合；工程 / 模型 / 硬件默认关闭，展开才读取；硬件始终置底。
 4. 实读与估算分开标注：实读（模型选择、思考强度、发送记录采样（前端日志）、前端日志额度事件）/ 估算（当前上下文用量、上下文构成、速率、TTFT、热缓存）/ 过期（stale）/ 未知（窗口未知、余额本地不可读（日志不含余额）、未命中目录）都必须明确标注，不伪造余额、上下文、倍率或实时性；上下文超窗诚实显示「估算超窗」并保留原始估算，不做 100% 截平或伪截断/压缩计数；热缓存明确标注参考 TTL 为本地经验值、非豆包官方缓存时长。

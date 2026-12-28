@@ -12,10 +12,11 @@ const coreFiles = [
   'server.mjs', 'index.html', 'models.json', 'config.json', 'launch.ps1', 'stop.ps1',
   'install-autostart.ps1', 'uninstall-autostart.ps1', 'report.mjs', 'selftest.mjs',
   'SKILL.md', 'README.md', 'CHANGELOG.md', 'LICENSE', '.gitignore', 'RELEASE_MANIFEST.md',
+  'assets/icon.png',
 ];
 const governanceFiles = [
   'README.en.md', 'SECURITY.md', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CONTRIBUTING.md', 'package.json',
-  'hygiene.mjs', '.gitattributes', '.github/workflows/ci.yml', '.githooks/pre-commit',
+  'hygiene.mjs', 'pack.mjs', '.gitattributes', '.github/workflows/ci.yml', '.githooks/pre-commit',
   '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/feature_request.yml',
   '.github/ISSUE_TEMPLATE/config.yml', '.github/pull_request_template.md',
 ];
@@ -77,9 +78,22 @@ const nameMatch = fm.match(/^name:\s*(.+)$/m);
 const descMatch = fm.match(/^description:\s*(.+)$/m);
 const desc = descMatch ? descMatch[1].trim() : '';
 check('SKILL.md frontmatter name=trace-pane and description 1–300 chars',
-  nameMatch?.[1]?.trim() === 'trace-pane' && desc.length >= 1 && desc.length <= 300,
-  `name=${nameMatch?.[1]?.trim() || '—'} descriptionLen=${desc.length}`);
+  nameMatch?.[1]?.trim() === 'trace-pane' && desc.length >= 1 && [...desc].length <= 300,
+  `name=${nameMatch?.[1]?.trim() || '—'} descriptionLen=${[...desc].length}`);
 check('SKILL.md includes unofficial notice', /非官方/.test(skillText) && /未获.*授权|无关联/.test(skillText));
+// Doubao skill display metadata: display_name / display_description / icon (512x512 PNG/JPG, <= 500KB)
+const displayName = fm.match(/^\s+display_name:\s*(.+)$/m)?.[1]?.trim() || '';
+const displayDesc = fm.match(/^\s+display_description:\s*(.+)$/m)?.[1]?.trim() || '';
+const iconRel = fm.match(/^\s+icon:\s*(.+)$/m)?.[1]?.trim() || '';
+const iconPath = iconRel.startsWith('./') ? path.join(ROOT, iconRel.slice(2)) : '';
+const iconBuf = iconPath && fs.existsSync(iconPath) ? fs.readFileSync(iconPath) : null;
+const pngOk = !!iconBuf && iconBuf.length >= 24 && iconBuf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+const iconW = pngOk ? iconBuf.readUInt32BE(16) : 0;
+const iconH = pngOk ? iconBuf.readUInt32BE(20) : 0;
+check('SKILL.md display metadata (display_name/display_description) and icon (PNG 512×512, ≤500KB)',
+  displayName.length >= 1 && [...displayName].length <= 128 && displayDesc.length >= 1 && [...displayDesc].length <= 300 &&
+  iconRel === './assets/icon.png' && pngOk && iconW === 512 && iconH === 512 && iconBuf.length <= 500 * 1024,
+  `display_name=${displayName || '—'} icon=${iconRel || '—'} ${iconW}x${iconH} ${iconBuf ? iconBuf.length : 0} bytes`);
 
 // 4. Bilingual README and required sections
 const readmeZh = fs.existsSync(path.join(ROOT, 'README.md')) ? read('README.md') : '';
@@ -116,10 +130,10 @@ check('CONTRIBUTING.md describes verification commands and zero-dependency rule'
 // 6. Package and config hygiene
 let pkg = null;
 try { pkg = JSON.parse(read('package.json')); } catch {}
-check('package.json: private, MIT, ESM, zero dependencies, check/hygiene scripts',
+check('package.json: private, MIT, ESM, zero dependencies, check/hygiene/pack scripts',
   !!pkg && pkg.private === true && pkg.license === 'MIT' && pkg.type === 'module' &&
   Object.keys(pkg.dependencies || {}).length === 0 && !pkg.devDependencies &&
-  !!pkg.scripts?.check && !!pkg.scripts?.hygiene && !!pkg.scripts?.test);
+  !!pkg.scripts?.check && !!pkg.scripts?.hygiene && !!pkg.scripts?.test && !!pkg.scripts?.pack);
 let cfg = null;
 try { cfg = JSON.parse(read('config.json')); } catch {}
 check('config.json defaults ship with empty repo', !!cfg && cfg.repo === '');
@@ -137,9 +151,9 @@ const changelog = exists('CHANGELOG.md') ? read('CHANGELOG.md') : '';
 const manifest = exists('RELEASE_MANIFEST.md') ? read('RELEASE_MANIFEST.md') : '';
 check('CHANGELOG.md records V0.1 without introducing another public version',
   changelog.includes('V0.1') && !/\bV0\.[2-9]\b/.test(changelog));
-check('RELEASE_MANIFEST.md keeps the 16-file flat skill package and lists governance files',
-  manifest.includes('16 个交付文件') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs') &&
-  manifest.includes('pull_request_template.md') && manifest.includes('bug_report.yml'));
+check('RELEASE_MANIFEST.md keeps the 17-file flat skill package and lists governance files',
+  manifest.includes('17 个交付文件') && manifest.includes('assets/icon.png') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs') &&
+  manifest.includes('pack.mjs') && manifest.includes('pull_request_template.md') && manifest.includes('bug_report.yml'));
 
 // 8b. Repository governance workflow: CI, issue templates, PR template, neutral attribution and third-party notice
 const ciText = exists('.github/workflows/ci.yml') ? read('.github/workflows/ci.yml') : '';
@@ -155,7 +169,7 @@ check('Issue/PR templates exist and capture privacy, test, version, and estimate
   /name:\s*Feature request/.test(featTpl) && /zero runtime npm dependencies/i.test(featTpl) &&
   /blank_issues_enabled:\s*true/.test(issueCfg) && !/https?:\/\//.test(issueCfg) &&
   /npm run check/.test(prTpl) && /npm run hygiene/.test(prTpl) && /selftest\.mjs/.test(prTpl) &&
-  /V0\.1/.test(prTpl) && /estimate|估算/i.test(prTpl) && /16 flat files/.test(prTpl));
+  /V0\.1/.test(prTpl) && /estimate|估算/i.test(prTpl) && /17 flat files/.test(prTpl));
 const noticesText = exists('THIRD_PARTY_NOTICES.md') ? read('THIRD_PARTY_NOTICES.md') : '';
 check('LICENSE uses neutral attribution with third-party rights notice',
   /^Copyright \(c\) \d{4} trace-pane contributors$/m.test(licenseText) &&
