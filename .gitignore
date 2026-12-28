@@ -23,6 +23,9 @@ config.local.json
 screenshots/
 dist/
 
+# Local development docs (never commit / never publish)
+dev-local/
+
 # Editor / OS noise
 .workbuddy-ai/
 .DS_Store

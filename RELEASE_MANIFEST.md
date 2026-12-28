@@ -1,81 +1,71 @@
-# Release Manifest · Trace Pane V0.1
+# Release Manifest / 发布清单
 
-本文件是公开仓库与发布包的文件清单说明。**技能发布 ZIP 固定包含下表 17 个交付文件（平铺，根目录直接有 `SKILL.md`，图标位于 `assets/icon.png`）**；仓库另含一组治理文件（双语英文 README、安全策略、许可说明、贡献指南、打包脚本、CI 与开源卫生门禁），随 Git 仓库分发但不进入技能 ZIP。运行期 `state/`、`logs/`、`run/`、`dist/` 与私有覆盖配置不得进入 Git 仓库或发布 ZIP。
+本文件说明公开仓库与发布包各包含什么。**技能发布 ZIP 固定包含下表 17 个交付文件**，全部位于 ZIP 根目录（图标在 `assets/icon.png`），根目录直接有 `SKILL.md`；仓库另含一组治理文件，随 Git 仓库分发但不进入技能 ZIP。运行期 `state/`、`logs/`、`run/`、`dist/`、`dev-local/` 与私有覆盖配置不进入 Git 仓库或发布 ZIP。
 
-发布包由 `npm run pack`（`pack.mjs`，零依赖）从当前仓库内容生成：`dist/trace-pane/`（可直接上传的文件夹）与 `dist/trace-pane-skill-V0.1.zip`（可直接上传的 ZIP，条目位于根目录）；两者均已列入 `.gitignore`，正式附件随 GitHub Release 提供。
+- 打包命令：`npm run pack`（`pack.mjs`，零依赖）→ `dist/trace-pane/`（可直接上传的文件夹）与 `dist/trace-pane-skill-V0.1.zip`（可直接上传的 ZIP）。
+- 仓库：[github.com/ZenHG/trace-pane](https://github.com/ZenHG/trace-pane) · 发布附件：[Releases](https://github.com/ZenHG/trace-pane/releases/latest) · 问题反馈：[Issues](https://github.com/ZenHG/trace-pane/issues)
 
 ## 技能发布包应包含（17 个交付文件）
 
 | 文件 | 作用 |
 | --- | --- |
-| `SKILL.md` | 自包含自定义技能入口（根目录、`name: trace-pane`、`description ≤ 300`、含非官方声明；`metadata.display_name / display_description / icon` 为豆包展示字段） |
+| `SKILL.md` | 自包含自定义技能入口（根目录、`name: trace-pane`、`description` 127 字符 ≤ 300、含非官方声明；`metadata.display_name / display_description / icon` 为豆包展示字段） |
 | `assets/icon.png` | 技能图标（`metadata.icon: ./assets/icon.png`；PNG、512×512、≤500KB；中性图形，不使用豆包/Doubao 标识） |
-| `server.mjs` | 零依赖 Node 本地服务（仅监听 `127.0.0.1` 回环，默认端口 47831，可选有界自动顺延），HTTP API、采集与状态持久化 |
+| `server.mjs` | 零依赖 Node 本地服务（仅监听 `127.0.0.1` 回环，默认端口 47831，可选有界自动顺延）：HTTP API、采集与状态持久化 |
 | `index.html` | 单页看板前端（四栏开合、双轨上下文、热缓存、设置） |
-| `models.json` | 内置模型目录基线快照（仅在本地菜单解析从未成功时兜底） |
-| `config.json` | 默认配置（端口、可选端口顺延开关/上限、TTL、分类；`repo` 为空，不内置本机路径） |
-| `launch.ps1` | Windows 启动脚本（自动探测 Node，支持 `NODE_EXE` 覆盖；读取实际端口/`run\server.port`） |
-| `stop.ps1` | Windows 停止脚本 |
-| `install-autostart.ps1` | 可选：当前用户启动文件夹快捷方式，登录后静默启动服务 |
-| `uninstall-autostart.ps1` | 撤销自动启动快捷方式 |
-| `report.mjs` | 命令行推送任务进度到 `/api/push` |
-| `selftest.mjs` | 自检脚本（真实服务只读 + 临时隔离实例 + 无头 Chromium/CDP） |
-| `README.md` | 使用说明、快速打开、口径、接口、安全与隐私、已知边界、非官方声明 |
-| `CHANGELOG.md` | 版本变更记录（当前公开版 V0.1） |
-| `LICENSE` | MIT 许可证（中性集体署名 `trace-pane contributors`，不主张独占；第三方权利见 `THIRD_PARTY_NOTICES.md`） |
-| `.gitignore` | 排除运行期状态、日志、临时文件、`dist/` |
-| `RELEASE_MANIFEST.md` | 本发布文件清单与发布决定 |
+| `models.json` | 模型目录内置基线（仅在 live 解析从未成功时兜底） |
+| `config.json` | 默认配置（默认端口 47831、`portAutoIncrement: false`、`repo: ""`、`autoKeepWarm: false` 等） |
+| `launch.ps1` | Windows 启动脚本（探测 Node 18+、合并 PATH、启动服务或识别已运行实例、健康检查并输出实际 URL） |
+| `stop.ps1` | 停止服务并清理 `run\server.pid`、`run\server.port` |
+| `install-autostart.ps1` | 可选的当前用户启动文件夹快捷方式（登录后静默自启） |
+| `uninstall-autostart.ps1` | 撤销上面的自启快捷方式 |
+| `report.mjs` | 推送构建/测试进度到看板「工程与构建」栏（零依赖，内置写入门禁头） |
+| `selftest.mjs` | 环境自检（Windows 本机 + 豆包桌面端数据 + 无头 Chromium/Edge；只读生产服务 + 临时隔离实例） |
+| `README.md` | 使用说明（安装、手动运行、使用、安全与隐私、已知边界、环境变量、非官方声明） |
+| `CHANGELOG.md` | 版本记录 |
+| `LICENSE` | MIT 许可证（中性集体署名 `trace-pane contributors`） |
+| `.gitignore` | 运行期数据、构建产物、本机开发文档等的忽略规则 |
+| `RELEASE_MANIFEST.md` | 本文件（发布包与仓库治理文件清单） |
 
 ## 仓库治理文件（随 Git 分发，不进入技能 ZIP）
 
 | 文件 | 作用 |
 | --- | --- |
-| `README.en.md` | English README（与 `README.md` 顶部互链，覆盖启动、端口占用、口径、接口、安全、开源卫生、自检与已知边界） |
-| `SECURITY.md` | 安全策略、私有漏洞报告渠道、范围与硬边界（中英文） |
-| `LICENSING.md` | 单一 MIT 许可范围、零第三方运行时依赖与商标边界说明 |
-| `THIRD_PARTY_NOTICES.md` | 第三方权利声明、不主张独占与署名/移除渠道（中英文） |
-| `CONTRIBUTING.md` | 贡献指南、开发流程、PR 检查清单与维护红线 |
+| `README.en.md` | 英文 README（与中文版顶部互链） |
+| `SECURITY.md` | 安全策略与私有漏洞报告渠道 |
+| `LICENSING.md` | MIT 许可范围、零第三方运行时依赖与商标边界 |
+| `THIRD_PARTY_NOTICES.md` | 第三方权利声明与署名/移除渠道 |
+| `CONTRIBUTING.md` | 贡献指南与提交前检查 |
 | `package.json` | 零依赖脚本入口（`check` / `hygiene` / `pack` / `hooks` / `start` / `test`）与 MIT 元数据；`dependencies` 为空 |
-| `hygiene.mjs` | 离线开源卫生门禁：文件清单、双语文档、SKILL 元数据与图标、许可/安全/贡献文档、默认配置、忽略规则、禁用词/隐私/长数字 ID/密钥扫描 |
-| `pack.mjs` | 零依赖打包脚本（`npm run pack`）：把 17 个交付文件复制到 `dist/trace-pane/` 并写出根级 `dist/trace-pane-skill-V0.1.zip`，随后逐文件校验一致性 |
-| `.gitattributes` | 统一文本 LF 换行，二进制/压缩包按 binary 处理 |
-| `.github/workflows/ci.yml` | GitHub Actions：在 Ubuntu 上执行 `npm run check` 与 `npm run hygiene`（`selftest.mjs` 依赖本机 Windows + 豆包桌面端 + Chromium，不在 CI 中运行） |
-| `.github/ISSUE_TEMPLATE/bug_report.yml` | Bug 反馈模板（要求脱敏本机路径/账号信息，安全漏洞引导至 `SECURITY.md`） |
-| `.github/ISSUE_TEMPLATE/feature_request.yml` | 功能建议模板（零依赖、仅回环、不把估算写成真值等边界确认） |
-| `.github/ISSUE_TEMPLATE/config.yml` | Issue 模板配置（允许空白 Issue；不预填假 URL，仓库与私有报告入口见 `CONTRIBUTING.md`、`SECURITY.md`） |
+| `hygiene.mjs` | 离线开源卫生门禁：文件清单、双语文档、SKILL 元数据与图标、许可/安全/贡献文档、默认配置、忽略规则、干净 URL 约定、禁用词/隐私/长数字 ID/密钥扫描 |
+| `pack.mjs` | 零依赖打包脚本（`npm run pack`）：复制 17 个交付文件到 `dist/trace-pane/` 并写出根级 `dist/trace-pane-skill-V0.1.zip`，随后逐文件校验一致性 |
+| `.gitattributes` | 统一文本换行（LF）并标记二进制文件 |
+| `.github/workflows/ci.yml` | GitHub Actions：在 Ubuntu 运行 `npm run check` 与 `npm run hygiene` |
+| `.github/ISSUE_TEMPLATE/bug_report.yml` | Bug 反馈模板（提醒脱敏与走私有渠道报告安全问题） |
+| `.github/ISSUE_TEMPLATE/feature_request.yml` | 功能建议模板 |
+| `.github/ISSUE_TEMPLATE/config.yml` | 允许空白 Issue，不预填外部链接 |
 | `.github/pull_request_template.md` | PR 检查清单（check/hygiene/selftest、双语文档同步、V0.1 版本约束、17 文件 ZIP、隐私与诚实口径） |
-| `.githooks/pre-commit` | 可选本地提交前卫生门禁（`npm run hooks` 启用） |
+| `.githooks/pre-commit` | 可选的本地 pre-commit 钩子（`npm run hooks` 启用） |
 
-## 应排除（不进入 Git / 压缩包）
+## 明确不进入发布包 / 仓库的内容
 
-- `state/`：运行期缓存（会话指标、目录缓存、日志扫描偏移、热缓存状态与配置），含本机路径/会话轨迹引用，**必须排除**。
-- `logs/`：启动器 stdout/stderr 日志，**必须排除**。
-- `run/`：PID 文件，**必须排除**。
-- `dist/`：本地打包输出（技能目录 / ZIP），已列入 `.gitignore`。
-- `.git/`（构建发布 ZIP 时排除；开源仓库本身需要）。
-- 任何 `*.log`、`*.tmp`、`*.bak`、`*.zip`、`screenshots/`、浏览器临时用户目录、`node_modules/`。
-- `config.local.json` / `*.local`：本机私有覆盖配置（如需配置 `repo` 或 `catalog.sourceDir`，建议使用环境变量或本地覆盖文件，不要改默认 `config.json` 后提交）。
+- `state/`、`logs/`、`run/`：运行期状态、日志与端口/PID 文件（可能含本机轨迹路径）。
+- `dist/`、`*.zip`、`screenshots/`、`*.log`、`*.tmp`、`*.bak`：构建产物、临时文件与截图。
+- `dev-local/`：本机开发笔记、实测记录与发布决定（`.gitignore` 排除，`hygiene.mjs` 跳过）。
+- `.env*`、`*.pem`、`*.key`、`config.local.json`、`*.local`：私密配置与密钥。
 
-## 自包含技能包（V0.1）
+## 豆包技能包规格核对（V0.1）
 
-- 生成方式：在仓库根目录执行 `npm run pack`（`pack.mjs`），产物为 `dist\trace-pane\` 文件夹与 `dist\trace-pane-skill-V0.1.zip`；`dist/` 不入库，正式附件随 GitHub Release（`v0.1.0`）提供，也可在仓库页直接下载。
-- 上传豆包自定义技能时，使用 `dist\trace-pane\` 文件夹或 `dist\trace-pane-skill-V0.1.zip`（豆包「插件·技能·伙伴 → 技能 → + 添加 → 上传技能」，支持 ZIP 或文件夹）。
-- ZIP 根目录必须直接包含 `SKILL.md`（`pack.mjs` 把条目直接写到 ZIP 根，不额外套一层目录），`name: trace-pane`，`description` 129 字符（≤ 300），`metadata.display_name / display_description / icon` 均为字符串，图标 `assets/icon.png` 为 512×512 PNG（约 322KB ≤ 500KB）。整包 17 个条目、解压约 0.92MB、ZIP 约 0.52MB（远低于豆包上限：ZIP ≤ 16MB、条目 ≤ 1024、单文件 ≤ 2MB、解压总量 ≤ 16MB）。仓库治理文件不进入 ZIP。
-- 包内 `launch.ps1`、`server.mjs`、`index.html` 等同级平铺，自包含运行；不依赖外部工作区路径。技能按 `TRACE_PANE_HOME` → 当前工作目录 → 用户目录 → 豆包 Profile 的 `.user_skills\trace-pane`、工作区常见位置依次探测 `launch.ps1`；也可由 Agent/用户直接把 `$mon` 指向包目录。
+| 项目 | 本包 | 豆包规范 / 上限 |
+| --- | --- | --- |
+| `name` | `trace-pane`（11 字符，全平台唯一） | 1–64 字符，全平台唯一 |
+| `description` | 127 字符（含「非官方独立工具」） | 非空，≤300 字符 |
+| `metadata.display_name` | `会话轨迹窗` | 可选，≤128 字符 |
+| `metadata.display_description` | 简体中文短简介 | 可选，≤300 字符 |
+| `metadata.icon` | `./assets/icon.png`，PNG 512×512，约 322KB | 可选，`./` 开头，包内 PNG/JPG，512×512，≤500KB |
+| 包结构 | ZIP 根目录直接含 `SKILL.md`，共 17 个条目 | ZIP ≤16MB、条目 ≤1024、单文件 ≤2MB、解压总量 ≤16MB |
+| 实际体积 | ZIP 约 482KB，解压约 842KB，最大单文件 `server.mjs` 约 160KB | 均远低于上限 |
 
-## 首启行为
-
-- 无需预置 `state/`、`logs/`、`run/`：`node server.mjs` 首启只自动创建 `state/` 并正常监听；`logs/`、`run/` 由 `launch.ps1` 按需创建（直接 `node server.mjs` 前台运行时不会生成这两个目录）。
-- 无 `models.json` 以外数据时，默认快照仍返回基础结构，模型卡使用打包基线并标明来源；不会伪造豆包实时数据。
-- 未配置 `repo` 时不读取任何 Git 仓库，工程栏显示「未配置监测仓库」。
-
-## 发布决定与残余事项
-
-1. **发布路径**：本地开源工具 + 自包含自定义技能（中性名称 + 非官方声明）；公开商店上架需企业资质与 Remote MCP 等要求，暂不走商店提审。
-2. **版本号**：当前完全定稿为 **V0.1**；正式发布后的更新再递增版本号。
-3. **自动保温命令**：保留该功能但默认关闭，以无 shell 方式执行单个可执行文件与参数（拒绝 `| & ; > < $ \``），界面/文档有「非沙箱」提示、同源/自定义头门禁与 `TRACE_PANE_DISABLE_KEEP_WARM=1` 硬开关；公开商店版本若制作，应移除或改为白名单模板。
-4. **`LICENSE` 版权主体**：保留中性集体署名 `trace-pane contributors`，不主张个人独占；`THIRD_PARTY_NOTICES.md` 声明第三方权利与署名/移除渠道，不编造具体来源。
-5. **公开仓库地址 / Issues**：https://github.com/ZenHG/trace-pane（默认分支 `main`，已启用 Issues 与 Private vulnerability reporting）；`.github/ISSUE_TEMPLATE/config.yml` 不预填外部链接，入口见 `CONTRIBUTING.md` 与 `SECURITY.md`。
-6. **快速打开**：通过 `install-autostart.ps1` 让服务登录后常驻；豆包内使用右侧标签页（按会话恢复）或把已安装的「本地会话观测台」技能加入个人工作台作为固定入口。
-7. **图标与展示**：`SKILL.md` 增加 `metadata.icon: ./assets/icon.png`（中性双栏观测面板图形，不含豆包/Doubao 标识），按豆包技能开发规范提供 512×512 PNG（≤500KB）；不配置图标也能上传使用，配置后技能列表/卡片展示更完整。
-8. **GitHub Release**：`v0.1.0` Release 附件为 `trace-pane-skill-V0.1.zip`（`npm run pack` 生成）；仓库 Topics 与 About 描述由维护者补充。
+- 子目录 `assets/` 仅存放图标；其余交付文件平铺在根目录，符合“目录结构可按任务需要组织”。
+- 图标不影响上传与运行；不配置图标时豆包使用 `name` / `description` 作为展示信息。上架「豆包推荐」商店需要企业资质与平台审核，个人使用走「上传技能」即可。
+- 上传自己的技能包不等于上传本地数据：ZIP 只含上表的开源代码与文档，不含 `state/`、`logs/` 或个人会话内容。

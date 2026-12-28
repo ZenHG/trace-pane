@@ -487,7 +487,7 @@ check(`监控源码 / 配置 / 目录 / 文档不含非豆包痕迹（${sourceFi
 check('洗净守卫自检：合成禁用词可被正则捕获，正常豆包模型名不误报',
   OLD_APP_RE.test(Buffer.from('YW50aWdyYXZpdHk=', 'base64').toString('utf8')) &&
   OLD_APP_RE.test(Buffer.from('Y2xhdWRl', 'base64').toString('utf8')) &&
-  !OLD_APP_RE.test('本地会话观测台 DeepSeek V4.1 Flash Kimi K3.2 Qwen GLM MiniMax'),
+  !OLD_APP_RE.test('会话轨迹窗 DeepSeek V4.1 Flash Kimi K3.2 Qwen GLM MiniMax'),
   'synthetic positive + negative control');
 
 // ---------------------------------------------------------------- 7. UI DOM (headless Chromium)

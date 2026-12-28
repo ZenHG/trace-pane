@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +21,7 @@ const governanceFiles = [
   '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/feature_request.yml',
   '.github/ISSUE_TEMPLATE/config.yml', '.github/pull_request_template.md',
 ];
-const skipDirs = new Set(['.git', 'dist', 'state', 'logs', 'run', 'node_modules']);
+const skipDirs = new Set(['.git', 'dist', 'state', 'logs', 'run', 'node_modules', 'dev-local', '.workbuddy-ai']);
 const textExt = new Set(['.md', '.mjs', '.js', '.cjs', '.json', '.html', '.ps1', '.yml', '.yaml', '.txt', '.sh', '']);
 
 // Same encoded lists used by the self-test guards, kept base64 at rest so this
@@ -100,10 +101,10 @@ const readmeZh = fs.existsSync(path.join(ROOT, 'README.md')) ? read('README.md')
 const readmeEn = fs.existsSync(path.join(ROOT, 'README.en.md')) ? read('README.en.md') : '';
 check('README.md and README.en.md cross-link each other',
   readmeZh.includes('(README.en.md)') && readmeEn.includes('(README.md)'));
-check('README.md contains Chinese quick-start, port, security, and hygiene sections',
-  ['## 启动、快速打开与自动启动', '### 端口选择与占用', '## 安全与隐私', '## 发布与开源卫生', '## 自检'].every((h) => readmeZh.includes(h)));
-check('README.en.md contains English quick-start, port, security, and hygiene sections',
-  ['## Quick start', '### Port selection and conflicts', '## Security and privacy', '## Release and open-source hygiene', '## Self-test'].every((h) => readmeEn.includes(h)));
+check('README.md contains Chinese install, port, security, and hygiene sections',
+  ['## 安装（推荐：上传为豆包技能）', '### 端口选择与占用', '## 安全与隐私', '## 发布与开源卫生', '## 自检'].every((h) => readmeZh.includes(h)));
+check('README.en.md contains English install, port, security, and hygiene sections',
+  ['## Install (recommended: upload as a Doubao skill)', '### Port selection and conflicts', '## Security and privacy', '## Release and open-source hygiene', '## Self-test'].every((h) => readmeEn.includes(h)));
 check('README documents default fixed port plus optional bounded port fallback and run/server.port discovery',
   readmeZh.includes('不会自动顺延') && /does not auto-increment|does not auto-shift/i.test(readmeEn) &&
   readmeZh.includes('TRACE_PANE_PORT') && readmeEn.includes('TRACE_PANE_PORT') &&
@@ -140,8 +141,8 @@ check('config.json defaults ship with empty repo', !!cfg && cfg.repo === '');
 
 // 7. Ignore and line-ending rules
 const gitignore = read('.gitignore');
-const ignoreNeeds = ['state/', 'logs/', 'run/', 'dist/', 'node_modules/', '.env', '*.zip', '*.log'];
-check('.gitignore covers runtime state, build output, logs, dependencies, secrets, and archives',
+const ignoreNeeds = ['state/', 'logs/', 'run/', 'dist/', 'dev-local/', 'screenshots/', 'node_modules/', '.env', '*.zip', '*.log'];
+check('.gitignore covers runtime state, local dev docs, build output, logs, dependencies, secrets, and archives',
   ignoreNeeds.every((p) => gitignore.split(/\r?\n/).some((line) => line.trim() === p)));
 const gitattributes = fs.existsSync(path.join(ROOT, '.gitattributes')) ? read('.gitattributes') : '';
 check('.gitattributes normalizes text files to LF', /^\*\s+text=auto\s+eol=lf\s*$/m.test(gitattributes));
@@ -180,7 +181,27 @@ const forgeUrls = (contributingText + securityText).match(/https?:\/\/(?:github\
 check('CONTRIBUTING and SECURITY reference only the verified repository URL',
   forgeUrls.length > 0 && forgeUrls.every((u) => u.startsWith(REAL_REPO)) &&
   /private vulnerability reporting|私有漏洞报告/i.test(contributingText + securityText) &&
-  /git remote|远程仓库/.test(contributingText));
+  /git remote/.test(contributingText));
+// Docs link convention: a bare URL immediately followed by CJK punctuation gets swallowed by GitHub's autolinker.
+const mdFiles = walk(ROOT).filter((f) => f.toLowerCase().endsWith('.md'));
+const badLinks = [];
+for (const f of mdFiles) {
+  const raw = fs.readFileSync(path.join(ROOT, f), 'utf8');
+  // Ignore fenced code blocks and inline code: URLs shown as code examples are not rendered as links.
+  const text = raw.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`)\]]+/g)) {
+    if (/[^\x00-\x7F]/.test(m[0])) badLinks.push(`${f}: ${m[0].slice(0, 80)}`);
+  }
+}
+check(`All Markdown bare URLs are not adjacent to non-ASCII punctuation (${mdFiles.length} files)`, badLinks.length === 0, badLinks.join(' | '));
+// Local dev docs must stay ignored: dev-local/ is not a delivered file and must not be tracked.
+let trackedLocal = '';
+try { trackedLocal = execFileSync('git', ['ls-files', '--', 'dev-local'], { cwd: ROOT, encoding: 'utf8' }).trim(); } catch {}
+check('Local dev docs (dev-local/) are git-ignored and untracked', gitignore.split(/\r?\n/).some((l) => l.trim() === 'dev-local/') && !trackedLocal && !coreFiles.some((f) => f.startsWith('dev-local')));
+// Open-source README stays user-facing: no local paths or raw test tallies.
+check('README does not leak local machine paths or raw test tallies',
+  !/[A-Z]:\\\\?(?:Users|trace-pane)|154 passed|158 passed|Profile\s+4/i.test(readmeZh) &&
+  !/[A-Z]:\\\\?(?:Users|trace-pane)|154 passed|158 passed|Profile\s+4/i.test(readmeEn));
 
 // 9. Scan all repository text files (excluding runtime/build dirs) for privacy/forbidden residue
 function exists(rel) { return fs.existsSync(path.join(ROOT, rel)); }

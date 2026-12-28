@@ -6,8 +6,9 @@
 
 ## Reporting a vulnerability / 漏洞报告
 
-Use GitHub's **Report a vulnerability** (private vulnerability reporting) channel at https://github.com/ZenHG/trace-pane/security/advisories/new. Do not open a public issue for exploitable findings. Include reproduction steps, affected file/line, and impact; expect an initial response within 7 days.
-请通过 GitHub 的 **Report a vulnerability（私有漏洞报告）** 渠道提交：https://github.com/ZenHG/trace-pane/security/advisories/new；不要在公开 Issue 中披露可直接利用的细节。请附复现步骤、受影响文件/行号与影响范围；我们会在 7 天内给出首次响应。一般问题见 https://github.com/ZenHG/trace-pane/issues。
+Use GitHub's **Report a vulnerability** (private vulnerability reporting) channel: [Private vulnerability report](https://github.com/ZenHG/trace-pane/security/advisories/new). Do not open a public issue for exploitable findings. Include reproduction steps, affected file/line, and impact; expect an initial response within 7 days.
+
+请通过 GitHub 的 **Report a vulnerability（私有漏洞报告）** 渠道提交：[提交私有漏洞报告](https://github.com/ZenHG/trace-pane/security/advisories/new)。不要在公开 Issue 中披露可直接利用的细节。请附复现步骤、受影响文件/行号与影响范围；我们会在 7 天内给出首次响应。一般问题请开 [Issue](https://github.com/ZenHG/trace-pane/issues)。
 
 ## Scope and hard boundaries / 范围与安全边界
 
@@ -20,5 +21,6 @@ Use GitHub's **Report a vulnerability** (private vulnerability reporting) channe
 
 ## Release hygiene / 发布卫生
 
-Report any private-path leakage, forbidden residue, credential exposure, or dependency/license contamination through the same private reporting channel. See `LICENSING.md` for license scope and `CONTRIBUTING.md` for contribution rules.
-如发现私有路径泄漏、禁用词残留、凭据暴露或许可/依赖污染，也请通过同一私有渠道报告。许可范围见 `LICENSING.md`，贡献规范见 `CONTRIBUTING.md`。
+Report any private-path leakage, forbidden residue, credential exposure, or dependency/license contamination through the same private reporting channel. See [LICENSING.md](LICENSING.md) for license scope and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules.
+
+如发现私有路径泄漏、禁用词残留、凭据暴露或许可/依赖污染，也请通过同一私有渠道报告。许可范围见 [LICENSING.md](LICENSING.md)，贡献规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
