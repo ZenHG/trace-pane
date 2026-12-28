@@ -104,6 +104,10 @@ check('LICENSING.md documents MIT scope and zero runtime dependencies',
   licensingText.includes('MIT') && /Zero runtime npm dependencies/i.test(licensingText));
 check('SECURITY.md contains private vulnerability reporting and scope',
   /Report a vulnerability/i.test(securityText) && /127\.0\.0\.1/.test(securityText) && /自动保温|keep-warm/i.test(securityText));
+check('README / SKILL / LICENSING document neutral naming and trademark boundary',
+  readmeZh.includes('与字节跳动、豆包官方无关联') && readmeZh.includes('不使用豆包/Doubao 作为产品名') &&
+  /not affiliated/i.test(readmeEn) && readmeEn.includes('repository names stay neutral') &&
+  skillText.includes('产品名与仓库名保持中性') && licensingText.includes('Trademark boundary'));
 check('CONTRIBUTING.md describes verification commands and zero-dependency rule',
   contributingText.includes('npm run check') && contributingText.includes('npm run hygiene') && /zero-runtime-dependency/i.test(contributingText));
 

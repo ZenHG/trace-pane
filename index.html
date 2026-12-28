@@ -795,7 +795,7 @@ function modelConfigText(m) {
     var wrapCls = 'ctx-block state-' + String(st).replace(/[^a-z-]/g, '');
     var truthOk = ctxTruthAvailable(ctx);
     var sm = ctxStateMeta(st);
-    var badges = truthOk ? '<span class="badge good">豆包实读</span>' : '<span class="badge violet">本地重建估算</span>';
+    var badges = truthOk ? '<span class="badge good">界面真值实读</span>' : '<span class="badge violet">本地重建估算</span>';
     badges += '<span class="badge ' + sm.cls + '">' + esc(sm.label) + '</span>';
     var winW = truthOk ? toNum(ctx.truth.windowTokens) : (ctx.windowKnown ? toNum(ctx.windowTokens) : null);
     var winLabel = truthOk ? (ctx.truth.windowLabel || ctx.windowLabel || null) : ctx.windowLabel;
@@ -822,7 +822,7 @@ function modelConfigText(m) {
       if (truthOk) {
         numHtml = esc(fmtTok1(used)) + '<span class="ctx-den"> / ' + esc(fmtTok1(winW)) + (pct != null ? ' · ' + fmtPct(pct, 1) : '') + '</span>';
         barW = clamp01(pct) * 100;
-        numTitle = '豆包实读上下文用量（来自 ' + (ctx.truth.field || '消息字段') + '）';
+        numTitle = '界面真值上下文用量（来自 ' + (ctx.truth.field || '消息字段') + '）';
       } else if (over) {
         numHtml = '<span class="ctx-approx">≈</span> ≥' + esc(fmtTok1(winW)) + '<span class="ctx-den"> / ' + esc(fmtTok1(winW)) + ' · 估算超窗</span>';
         barW = 100;
@@ -840,8 +840,8 @@ function modelConfigText(m) {
     if (over) {
       hint = '单轮可见内容估算已超过窗口（原始 ~' + fmtTok1(rawUsed != null ? rawUsed : used) + (ctx.rawPct != null ? '，约 ' + fmtPct(ctx.rawPct, 1) + ' 窗口' : '') + '）；保留完整估算、不丢弃事件，真实占用以豆包「上下文用量」为准'; hintCls = 'high-t';
     } else if (truthOk) {
-      if (pct != null && pct >= 0.85) { hint = '豆包实读已超 85% 偏高阈值'; hintCls = 'high-t'; }
-      else if (pct != null && pct >= 0.7) { hint = '豆包实读已超 70% 提醒阈值'; hintCls = 'warn-t'; }
+      if (pct != null && pct >= 0.85) { hint = '界面真值已超 85% 偏高阈值'; hintCls = 'high-t'; }
+      else if (pct != null && pct >= 0.7) { hint = '界面真值已超 70% 提醒阈值'; hintCls = 'warn-t'; }
     } else if (st === 'high') { hint = '已超 85% 偏高阈值（估算）；真实占用以豆包「上下文用量」为准'; hintCls = 'high-t'; }
     else if (st === 'warn') { hint = '已超 70% 提醒阈值（估算）'; hintCls = 'warn-t'; }
     else if (st === 'unknown-window') { hint = '当前模型未命中模型目录，无法计算占比'; hintCls = 'warn-t'; }
@@ -859,7 +859,7 @@ function modelConfigText(m) {
       ctxTruthHtml(ctx) +
       '<div class="ctx-main"><div class="ctx-num" title="' + esc(numTitle) + '">' + numHtml + '</div></div>' +
       estLine + barHtml +
-      '<div class="ctx-foot"><span>' + (truthOk ? '豆包实读' : '阈值 70% 提醒 / 85% 偏高') + (hint ? ' · <span class="' + hintCls + '">' + esc(hint) + '</span>' : '') + '</span>' +
+      '<div class="ctx-foot"><span>' + (truthOk ? '界面真值实读' : '阈值 70% 提醒 / 85% 偏高') + (hint ? ' · <span class="' + hintCls + '">' + esc(hint) + '</span>' : '') + '</span>' +
         '<span>' + statsHtml + ' · ' + footCaliber + '</span></div>' +
       '</div>';
   }
@@ -955,7 +955,7 @@ function modelConfigText(m) {
     var ulVal = u.available ? esc(ul.txt) + ' <span class="vsub">点</span>' : esc(ul.txt);
     return '<section class="card db-hero">' +
       '<div class="hero-top"><div style="min-width:0">' +
-        '<div class="eyebrow">当前豆包会话</div>' +
+        '<div class="eyebrow">当前会话</div>' +
         '<div class="hero-title-row"><span class="hero-title">' + modelName + '</span>' + badges + '</div>' +
       '</div></div>' +
       ctxBlockHtml(ctx) +
@@ -1089,7 +1089,7 @@ function realSampleBox(rs, cur) {
     var total = toNum(cc.totalTokens) || groups.reduce(function (a, g) { return a + (g.tokens || 0); }, 0);
     if (!top || !groups.length) {
       return '<section class="card comp-card"><div class="card-head"><div class="head-left"><span class="card-title">上下文构成</span><span class="badge amber">暂无可见内容</span></div></div>' +
-        '<div class="empty small">当前豆包会话轨迹尚无可统计内容。</div></section>';
+        '<div class="empty small">当前会话轨迹尚无可统计内容。</div></section>';
     }
     var bar = groups.map(function (g, i) {
       var pct = toNum(g.pct); if (pct == null && total > 0) pct = g.tokens / total;
@@ -1339,8 +1339,8 @@ function doubaoBody(snap) {
     $('#verTag').textContent = 'V' + String(snap.server.version || '0.1');
     $('#hostLine').textContent = snap.system
       ? (snap.system.host + ' · ' + snap.system.platform + ' · PID ' + snap.server.pid)
-      : ('专为豆包桌面端 · 本地只读 · PID ' + snap.server.pid + ' · 工程/模型/硬件按需采样（默认关闭）');
-    $('#foot').innerHTML = '<span>' + esc(location.host) + ' · 本机回环只读</span><span>更新于 ' + clock(snap.ts) + ' · V' + esc(snap.server.version) + ' · 运行 ' + fmtUptime(snap.server.uptimeSec) + '</span>';
+      : ('适配豆包桌面端（非官方）· 本地只读 · PID ' + snap.server.pid + ' · 工程/模型/硬件按需采样（默认关闭）');
+    $('#foot').innerHTML = '<span>' + esc(location.host) + ' · 本机回环只读</span><span>更新于 ' + clock(snap.ts) + ' · V' + esc(snap.server.version) + ' · 运行 ' + fmtUptime(snap.server.uptimeSec) + '</span><span style="font-family:inherit;flex-basis:100%">非官方独立工具 · 适配豆包桌面端 · 与字节跳动 / 豆包无关联、未获官方授权或认可</span>';
     state.cats.forEach(function (c) {
       var el = document.getElementById('cat-' + c.id); if (!el) return;
       var visible = !state.hidden.has(c.id);

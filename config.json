@@ -24,7 +24,7 @@
   "categories": [
     {
       "id": "doubao",
-      "label": "豆包 · 实时观测",
+      "label": "当前会话 · 实时观测",
       "hint": "当前上下文用量 · 真实额度消耗 · 当前模型 · 热缓存 · 吞吐与首字",
       "icon": "✦",
       "defaultOpen": true,

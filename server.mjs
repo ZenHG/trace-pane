@@ -52,7 +52,7 @@ fs.mkdirSync(RUN_DIR, { recursive: true });
 // Category registry (single source: config.json). Every category is collapsible;
 // only open `lazy` categories trigger their on-demand collectors (shell / git / models / hardware).
 const DEFAULT_CATEGORIES = [
-  { id: 'doubao', label: '豆包 · 实时观测', hint: '当前会话 · 思考强度 · 上下文构成 · 吞吐与首字 · 额度消耗 · 热缓存', icon: '✦', defaultOpen: true, lazy: false, modules: [] },
+  { id: 'doubao', label: '当前会话 · 实时观测', hint: '当前会话 · 思考强度 · 上下文构成 · 吞吐与首字 · 额度消耗 · 热缓存', icon: '✦', defaultOpen: true, lazy: false, modules: [] },
   { id: 'project', label: '工程与构建', hint: 'Git · 构建/测试进程 · 任务进度（展开后才采集）', icon: '▦', defaultOpen: false, lazy: true, modules: ['project'] },
   { id: 'models', label: '模型一览', hint: '豆包模型目录 · 思考档位与倍率 · 对话模式（展开后读取）', icon: '✧', defaultOpen: false, lazy: true, modules: ['models'] },
   { id: 'core', label: '系统与硬件', hint: 'CPU · GPU · 内存 · 磁盘（默认关闭，展开后才读取）', icon: '◈', defaultOpen: false, lazy: true, modules: ['system'] },

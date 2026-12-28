@@ -4,7 +4,7 @@
 
 An independent, third-party local dashboard for the Doubao desktop app: a zero-npm-dependency Node service plus a single-file HTML dashboard bound only to `127.0.0.1`. **V0.1 is the only public version; increment the version only after a formal release.**
 
-> **Unofficial notice**: This is an independent open-source tool. It is not affiliated with, authorized, endorsed, or sponsored by ByteDance or Doubao. “Doubao” is used only to describe the compatible desktop app; do not present this project as an official Doubao product.
+> **Unofficial notice**: This is an independent open-source tool. It is not affiliated with, authorized, endorsed, or sponsored by ByteDance or Doubao. “Doubao” is used only to describe the compatible desktop app and local data sources. The product name and repository name remain neutral: Doubao/Doubao marks are not used as this project's name, repository name, logo, or icon, and no official relationship is implied. Do not present this project as an official Doubao product or as “豆包监控”.
 
 Source code and documentation live in this repository. Runtime data is written only to `state/`, `logs/`, and `run/` in the project directory (excluded from Git and release packages). The tool does not access the internet or write to other project repositories.
 
@@ -43,7 +43,7 @@ node report.mjs --clear
 
 | Category | Default | Collection | Contents |
 | :--- | :--- | :--- | :--- |
-| **Doubao · Live observation** | Expanded | Lightweight read-only polling | Hero card: model + status + **dual-track context usage** (truth slot “Doubao context usage / locally unreadable” + local reconstruction estimate with `≈`; over-window shows `≈ ≥W / W · estimated over window` with hatching and 70%/85% ticks) → 3 KPIs (TTFT / hot-cache state / latest charged-turn usage) → collapsible session details (model key, send-record sampling (frontend log), model-route comparison, reasoning effort, model config, trajectory, local-reconstruction estimate start shift) → context composition → throughput & TTFT → quota usage (frontend-log read) → hot-cache guard (adjustable reference TTL/warning + auto keep-warm) |
+| **Current session · Live observation** | Expanded | Lightweight read-only polling | Hero card: model + status + **dual-track context usage** (truth slot “Doubao context usage / locally unreadable” + local reconstruction estimate with `≈`; over-window shows `≈ ≥W / W · estimated over window` with hatching and 70%/85% ticks) → 3 KPIs (TTFT / hot-cache state / latest charged-turn usage) → collapsible session details (model key, send-record sampling (frontend log), model-route comparison, reasoning effort, model config, trajectory, local-reconstruction estimate start shift) → context composition → throughput & TTFT → quota usage (frontend-log read) → hot-cache guard (adjustable reference TTL/warning + auto keep-warm) |
 | **Project & build** | Closed | Lazy `project` | Git status, pushed tasks, active build processes, recent activity |
 | **Model catalog** | Closed | Lazy `models` | Live parse of the local Doubao menu (models/modes/families, effort levels, price multipliers); source signature + TTL (default 300s), manual refresh, stale fallback retaining the last valid catalog; send-record sampling comparison |
 | **System & hardware** | Closed | Lazy `system` | CPU / memory / disk / GPU (bottom of page) |
@@ -108,13 +108,14 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47831/api/push `
 
 ## Release and open-source hygiene
 
-- **License**: MIT (`LICENSE`); `LICENSING.md` records the single-license scope and the zero-third-party-runtime-dependency boundary.
+- **License**: MIT (`LICENSE`); the current copyright holder is the generic placeholder `local-session-monitor contributors` and **must be replaced with a real person or organization before public distribution**. `LICENSING.md` records the single-license scope, the zero-third-party-runtime-dependency boundary, and trademark boundaries.
 - **Bilingual docs**: `README.md` (Simplified Chinese) and `README.en.md` (English) link to each other at the top.
+- **Trademark and naming boundary**: the product and repository names stay neutral; Doubao/Doubao marks are not used as the product name, repository name, logo, or icon. The dashboard category title is “当前会话 · 实时观测” and the footer shows an unofficial notice; “Doubao” appears only in compatibility and data-source descriptions. Future Doubao store/plugin submission requires an enterprise account and a privacy-policy URL; the arbitrary local-shell auto keep-warm feature is not recommended for a store build (the current open-source local build keeps it off by default with a risk warning).
 - **Security and contribution docs**: `SECURITY.md`, `CONTRIBUTING.md`, and `LICENSING.md` live in the repository root.
 - **Release manifest**: `RELEASE_MANIFEST.md` separates the 16-file flat skill package (`SKILL.md` at ZIP root) from repository-governance files that ship with Git but are not required at runtime. Runtime files are zero-dependency and self-contained.
 - **Hygiene gate**: `node hygiene.mjs` / `npm run hygiene` checks required files, README language links and required sections, `SKILL.md` metadata, MIT license, security/licensing/contribution docs, empty default `repo`, `.gitignore` coverage, `.gitattributes` LF policy, and scans repository text for private patterns, forbidden residue, long numeric IDs, secrets, and `.env` files. `npm run check` runs `node --check` on scripts. GitHub Actions (`.github/workflows/ci.yml`) runs both; `npm run hooks` enables `.githooks/pre-commit`.
 - **Versioning**: `CHANGELOG.md` records V0.1; version remains fixed until a formal release.
-- **Release decision**: neutral product name + unofficial notice; auto keep-warm remains off by default with explicit high-risk warnings; the public repository URL and issue tracker link are for the publisher to add; the MIT copyright holder can be replaced before publication.
+- **Release decision**: neutral product name + unofficial notice; auto keep-warm remains off by default with explicit high-risk warnings (remove or replace with a whitelist template for a store build); the public repository URL and issue tracker link are for the publisher to add (never fabricate a URL); the MIT copyright holder is currently a placeholder and must be replaced before public distribution; public store listing requires enterprise qualification — the current path is an open-source local tool plus a self-contained custom skill.
 
 ## Self-test
 
@@ -125,7 +126,7 @@ npm run check
 npm run hygiene
 ```
 
-`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **153 passed, 0 failed** (includes optional port fallback/`run\server.port` discovery, launch/report reuse, duplicate-instance protection, and fail-fast when disabled). `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required.
+`node selftest.mjs` targets the current Windows host (read-only production service + isolated temporary instances + headless Chromium). Latest local result: **154 passed, 0 failed** (includes optional port fallback/`run\server.port` discovery, launch/report reuse, duplicate-instance protection, and fail-fast when disabled). `npm run check` validates script syntax; `npm run hygiene` is an offline hygiene gate with no npm install required.
 
 ## Environment variables (testing or migration)
 

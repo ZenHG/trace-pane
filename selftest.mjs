@@ -142,8 +142,8 @@ check('health V0.1（含进程资源自报 rssMB / heapUsedMB 与 gzip 标记）
 
 const mods = await fetchJson(`${BASE}/api/modules`);
 const cats = mods.json?.categories || [];
-check('4 个分类（豆包 / 工程 / 模型 / 硬件）',
-  cats.length === 4 && cats.map((c) => c.id).join(',') === 'doubao,project,models,core',
+check('4 个分类（当前会话 / 工程 / 模型 / 硬件）且首栏标题保持中性',
+  cats.length === 4 && cats.map((c) => c.id).join(',') === 'doubao,project,models,core' && cats[0]?.label === '当前会话 · 实时观测',
   cats.map((c) => `${c.id}:${c.label}`).join(' | '));
 const byId = Object.fromEntries(cats.map((c) => [c.id, c]));
 check('豆包会话与实时观测已合并为默认展开的常驻首栏',
@@ -456,6 +456,14 @@ check(`监控源码 / 配置 / 目录 / 文档不含非豆包痕迹（${sourceFi
   check('默认 config.json 固定端口 47831 且关闭自动顺延（可选开启 portAutoIncrement）',
     cfgCheck.port === 47831 && cfgCheck.portAutoIncrement === false && Number(cfgCheck.portAutoIncrementMax) >= 1,
     `port=${cfgCheck.port} auto=${cfgCheck.portAutoIncrement} max=${cfgCheck.portAutoIncrementMax}`);
+  const indexBrandSrc = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+  const serverBrandSrc = fs.readFileSync(path.resolve(__dirname, 'server.mjs'), 'utf8');
+  check('商标合规文案：分类标题/真值徽标/页头不再把豆包当产品名或标识，页脚含非官方声明',
+    cfgCheck.categories?.[0]?.label === '当前会话 · 实时观测' && serverBrandSrc.includes("label: '当前会话 · 实时观测'") &&
+    !/豆包 · 实时观测|豆包实读|专为豆包桌面端/.test(indexBrandSrc) &&
+    indexBrandSrc.includes('非官方独立工具') && indexBrandSrc.includes('与字节跳动 / 豆包无关联、未获官方授权或认可') &&
+    indexBrandSrc.includes('界面真值实读') && indexBrandSrc.includes('适配豆包桌面端（非官方）'),
+    `category=${cfgCheck.categories?.[0]?.label || '—'} · disclaimer=${indexBrandSrc.includes('非官方独立工具')}`);
   const longIdHits = sourceFiles.filter((f) => /\b\d{15,}\b/.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
   check('隐私守卫：交付文件不含疑似真实会话 / 消息长数字 ID（夹具改用 fixture-conv-* 合成值）', longIdHits.length === 0, longIdHits.length ? `hits=${longIdHits.join(',')}` : `scanned ${sourceFiles.length} files`);
   // 补充：扫描 IDE 编辑器名残留（仅排除 CSS 指针属性声明；源码用拆分字面量构造，避免守卫自命中）
@@ -488,8 +496,9 @@ if (fs.existsSync(CHROME)) {
   const doubaoHtml = doubaoStart >= 0 && projectStart > doubaoStart ? rendered.slice(doubaoStart, projectStart) : '';
   check('headless DOM 已渲染合并后的豆包首栏', doubaoHtml.length > 4000, `len=${doubaoHtml.length}`);
   const footHtml = fStart >= 0 ? dom.slice(fStart, dom.indexOf('</footer>', fStart) + 9) : '';
-  check('footer 不暴露本机私有仓库路径（显示「本机回环只读」+ 版本/更新时间）',
-    footHtml.includes('本机回环只读') && /V0\.1/.test(footHtml.replace(/<[^>]+>/g, '')) && !PRIVACY_RE.test(footHtml) && !/[A-Za-z]:\\/.test(footHtml) && !/\brepo\b/i.test(footHtml),
+  check('footer 不暴露本机私有仓库路径（显示「本机回环只读」+ 版本/更新时间 + 非官方声明）',
+    footHtml.includes('本机回环只读') && footHtml.includes('非官方独立工具') && footHtml.includes('与字节跳动 / 豆包无关联、未获官方授权或认可') &&
+    /V0\.1/.test(footHtml.replace(/<[^>]+>/g, '')) && !PRIVACY_RE.test(footHtml) && !/[A-Za-z]:\\/.test(footHtml) && !/\brepo\b/i.test(footHtml),
     shortText(footHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 100));
   const headEnd = doubaoHtml.indexOf('class="cat-body"');
   const doubaoHead = headEnd > 0 ? doubaoHtml.slice(0, headEnd) : '';
@@ -656,7 +665,7 @@ if (fs.existsSync(CHROME)) {
     const truthRendered = await waitFor(`!!document.querySelector('#cat-doubao .ctx-est-line')`);
     const truthUi = JSON.parse(await ev(`JSON.stringify({num:(document.querySelector('#cat-doubao .ctx-num')||{}).textContent, est:(document.querySelector('#cat-doubao .ctx-est-line')||{}).textContent, block:(document.querySelector('#cat-doubao .ctx-block')||{}).textContent})`) || '{}');
     check('上下文双轨渲染实测（合成真值 58.7K/300K）：真值切为主数字（无 ≈、19.6%），本地估算 11.4K/3.8% 降为参考行',
-      truthRendered && /58\.7K\s*\/\s*300\.0K\s*·\s*19\.6%/.test(truthUi.num || '') && !/≈/.test(truthUi.num || '') && /豆包实读/.test(truthUi.block || '') &&
+      truthRendered && /58\.7K\s*\/\s*300\.0K\s*·\s*19\.6%/.test(truthUi.num || '') && !/≈/.test(truthUi.num || '') && /界面真值实读/.test(truthUi.block || '') &&
       /本地重建估算（参考，经验口径）：≈ 11\.4K \/ 300\.0K · 3\.8%/.test(truthUi.est || ''),
       `num=${(truthUi.num || '').replace(/\s+/g, ' ')} · est=${(truthUi.est || '').replace(/\s+/g, ' ')}`);
     if (ctxInject && ctxInject.identifier) { try { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: ctxInject.identifier }); } catch {} }
