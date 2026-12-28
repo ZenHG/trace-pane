@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>本地会话观测台 · Local Session Monitor</title>
+<title>本地会话观测台 · Trace Lens</title>
 <style>
 :root{--bg:#070b14;--panel:rgba(17,24,39,.72);--panel2:rgba(255,255,255,.032);--line:rgba(125,150,190,.16);--text:#e8eefc;--muted:#8a9ab5;--cyan:#67e8f9;--violet:#a78bfa;--green:#34d399;--amber:#fbbf24;--rose:#fb7185;--mono:"Cascadia Code","JetBrains Mono",Consolas,"SF Mono",monospace}
 *{box-sizing:border-box}
@@ -1465,7 +1465,7 @@ function doubaoBody(snap) {
     if (state.catalogBusy) return;
     state.catalogBusy = true; render();
     try {
-      var r = await fetch('/api/catalog/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Session-Monitor': '1' }, body: JSON.stringify({ force: true }) });
+      var r = await fetch('/api/catalog/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Lens': '1' }, body: JSON.stringify({ force: true }) });
       var j = await r.json();
       if (j && j.models && state.snap) state.snap.models = j.models;
       if (j && j.ok) toast(j.reused ? '来源签名未变：复用当前目录（未重读）' : '模型目录已刷新：' + j.models.models.length + ' 个模型 / ' + j.models.modes.length + ' 个模式' + (j.freshness && j.freshness.lastDurationMs != null ? ' · ' + j.freshness.lastDurationMs + ' ms' : ''));
@@ -1481,7 +1481,7 @@ function doubaoBody(snap) {
     if (!Number.isInteger(warn) || warn < 5 || warn > ttl) { toast('预警提前量需为 5–' + ttl + ' 的整数秒', true); return; }
     if (btn) btn.disabled = true;
     try {
-      var r = await fetch('/api/cache/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Session-Monitor': '1' }, body: JSON.stringify({ ttlSec: ttl, warnBeforeSec: warn }) });
+      var r = await fetch('/api/cache/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Lens': '1' }, body: JSON.stringify({ ttlSec: ttl, warnBeforeSec: warn }) });
       var j = await r.json();
       if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
       if (state.snap && j.cacheWatch) state.snap.cacheWatch = j.cacheWatch;
@@ -1515,7 +1515,7 @@ function doubaoBody(snap) {
         var card = act.closest('.cache-card');
         var inp = card && card.querySelector('[data-cache-cmd]'); if (!inp) return;
         act.disabled = true;
-        fetch('/api/cache/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Session-Monitor': '1' }, body: JSON.stringify({ command: inp.value.trim() }) })
+        fetch('/api/cache/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Lens': '1' }, body: JSON.stringify({ command: inp.value.trim() }) })
           .then(function (r) { return r.json().then(function (j) { if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status)); return j; }); })
           .then(function (j) { if (state.snap && j.cacheWatch) state.snap.cacheWatch = j.cacheWatch; toast(j.cacheWatch && j.cacheWatch.command ? '保温命令已保存' : '已清空保温命令（仅告警）'); render(); })
           .catch(function (err) { toast('保存保温命令失败：' + err.message, true); act.disabled = false; });
@@ -1526,7 +1526,7 @@ function doubaoBody(snap) {
       if (!input) return;
       input.disabled = true;
       try {
-        var r = await fetch('/api/cache/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Session-Monitor': '1' }, body: JSON.stringify({ autoKeepWarm: input.checked }) });
+        var r = await fetch('/api/cache/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Lens': '1' }, body: JSON.stringify({ autoKeepWarm: input.checked }) });
         var j = await r.json();
         if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
         if (state.snap && j.cacheWatch) state.snap.cacheWatch = j.cacheWatch;

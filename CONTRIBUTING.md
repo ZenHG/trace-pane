@@ -1,6 +1,6 @@
 # Contributing / 贡献指南
 
-Thanks for improving Local Session Monitor. / 感谢参与本地会话观测台。
+Thanks for improving Trace Lens. / 感谢参与本地会话观测台。
 
 ## Ground rules / 基本约定
 

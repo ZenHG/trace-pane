@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local Session Monitor — zero-dependency local dashboard server for Doubao Desktop.
+ * Trace Lens — zero-dependency local dashboard server for Doubao Desktop.
  * Lives inside Doubao's agent workspace (never inside a project repo).
  *
  * Always-on (local read-only): model selection from Doubao Local Storage; thinking effort, sampled
@@ -26,11 +26,11 @@ const VERSION = '0.1';
 // ---------------------------------------------------------------- config
 let fileConfig = {};
 try { fileConfig = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); } catch {}
-const BASE_PORT = Number(process.env.LOCAL_SESSION_MONITOR_PORT || fileConfig.port || 47831);
+const BASE_PORT = Number(process.env.TRACE_LENS_PORT || fileConfig.port || 47831);
 // Default is fail-fast on the configured port. Optional bounded auto-increment
-// (config.portAutoIncrement or LOCAL_SESSION_MONITOR_PORT_AUTO=1) tries the next
+// (config.portAutoIncrement or TRACE_LENS_PORT_AUTO=1) tries the next
 // ports on EADDRINUSE and publishes the actual port in run/server.port.
-const PORT_AUTO_ENV = process.env.LOCAL_SESSION_MONITOR_PORT_AUTO;
+const PORT_AUTO_ENV = process.env.TRACE_LENS_PORT_AUTO;
 const PORT_AUTO = PORT_AUTO_ENV !== undefined && String(PORT_AUTO_ENV).length
   ? /^(1|true|yes|on)$/i.test(String(PORT_AUTO_ENV).trim())
   : fileConfig.portAutoIncrement === true;
@@ -40,7 +40,7 @@ const PORT_SCAN_MAX = Math.max(0, Math.min(
 let PORT = BASE_PORT;
 // Repository monitoring is strictly opt-in: env or config.json only. When empty, the project/git
 // collectors are skipped and no local repository path is ever probed, logged or exposed.
-const REPO = String(process.env.LOCAL_SESSION_MONITOR_REPO || (typeof fileConfig.repo === 'string' ? fileConfig.repo : '') || '').trim();
+const REPO = String(process.env.TRACE_LENS_REPO || (typeof fileConfig.repo === 'string' ? fileConfig.repo : '') || '').trim();
 const HISTORY_POINTS = Number(fileConfig.historyPoints || 60);
 const STATE_DIR = path.join(__dirname, 'state');
 const STATE_PATH = path.join(STATE_DIR, 'session-metrics.json');
@@ -216,7 +216,7 @@ async function sampleGit() {
   if (gitBusy) return;
   if (!REPO) {
     gitState.ok = false; gitState.configured = false; gitState.repo = null;
-    gitState.error = '未配置监测仓库（可用环境变量 LOCAL_SESSION_MONITOR_REPO 或 config.json 的 repo 指定）';
+    gitState.error = '未配置监测仓库（可用环境变量 TRACE_LENS_REPO 或 config.json 的 repo 指定）';
     gitState.updatedAt = Date.now();
     return;
   }
@@ -313,7 +313,7 @@ const PS_PROC_SCRIPT = [
   "$OutputEncoding = [Text.Encoding]::UTF8; [Console]::OutputEncoding = [Text.Encoding]::UTF8;",
   "$pat = 'vite|tsc|esbuild|rollup|webpack|npm-cli|yarn|pnpm|bun|node_modules|scripts|blender|unittest|pytest|cargo|rustc|nvcc|cmake|make|msbuild|dotnet|gradle|mvn|go-build';",
   "$rows = Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='blender.exe' OR Name='python.exe' OR Name='cargo.exe' OR Name='rustc.exe' OR Name='nvcc.exe' OR Name='cl.exe' OR Name='esbuild.exe' OR Name='npm.exe'\" |",
-  "  Where-Object { $_.CommandLine -and $_.CommandLine -match $pat -and $_.CommandLine -notmatch 'local-session-monitor' } |",
+  "  Where-Object { $_.CommandLine -and $_.CommandLine -match $pat -and $_.CommandLine -notmatch 'trace-lens' } |",
   "  ForEach-Object {",
   "    $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue;",
   "    $cmd = [string]$_.CommandLine; $kind = 'other';",
@@ -536,7 +536,7 @@ function readDoubaoModelSelection() {
   const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
   if (sig && sig === localModelCache.sig && localModelCache.value) return localModelCache.value;
 
-  const re = /mode_select_value[\x00-\x1f\x80-\xff]{1,16}([a-z][a-z0-9.\-]{4,80})/g;
+  const re = /mode_select_value[\x00-\x1f\x80-\xff:\x21]{1,24}?([a-z][a-z0-9.\-]{4,80})/g;
   let key = null, file = null, updatedAt = null;
   for (const f of files) {
     const fSig = `${f.size}:${Math.round(f.mtimeMs)}`;
@@ -2325,7 +2325,7 @@ async function buildHandoff() {
   const lines = [];
   lines.push(`# 进度摘要 · ${when}`);
   lines.push('');
-  lines.push(`- 项目：${REPO ? '已配置监测仓库（路径不输出）' : '未配置（可用 LOCAL_SESSION_MONITOR_REPO 或 config.json 的 repo 指定）'}`);
+  lines.push(`- 项目：${REPO ? '已配置监测仓库（路径不输出）' : '未配置（可用 TRACE_LENS_REPO 或 config.json 的 repo 指定）'}`);
   if (!REPO) {
     lines.push('- Git：未配置监测仓库，未采集');
   } else if (gitState.ok) {
@@ -2402,7 +2402,7 @@ async function buildHandoff() {
     lines.push('', '## 最近动态');
     for (const e of recent) lines.push(`- ${new Date(e.t).toLocaleTimeString('zh-CN', { hour12: false })} · ${e.text}`);
   }
-  lines.push('', '> 由 Local Session Monitor 一键整理；可直接粘贴到新会话作为继续工作的上下文。');
+  lines.push('', '> 由 Trace Lens 一键整理；可直接粘贴到新会话作为继续工作的上下文。');
   return lines.join('\n');
 }
 
@@ -2729,7 +2729,7 @@ function isWriteRequest(req) {
 function writeGate(req) {
   if (!isWriteRequest(req)) return null;
   if (req.method === 'OPTIONS') return { status: 405, error: 'method not allowed' };
-  if (req.headers['x-local-session-monitor'] !== '1') return { status: 403, error: 'missing X-Local-Session-Monitor header' };
+  if (req.headers['x-trace-lens'] !== '1') return { status: 403, error: 'missing X-Trace-Lens header' };
   const ct = String(req.headers['content-type'] || '');
   if (!/^application\/json\s*(;|$)/i.test(ct.trim())) return { status: 415, error: 'Content-Type must be application/json' };
   return null;
@@ -2754,7 +2754,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && u.pathname === '/api/health') {
       const mem = process.memoryUsage();
       sendJson(res, 200, {
-        ok: true, service: 'local-session-monitor', version: VERSION, pid: process.pid, uptimeSec: Math.round(process.uptime()), port: PORT,
+        ok: true, service: 'trace-lens', version: VERSION, pid: process.pid, uptimeSec: Math.round(process.uptime()), port: PORT,
         rssMB: Math.round(mem.rss / 1048576), heapUsedMB: Math.round(mem.heapUsed / 1048576), gzip: true,
       });
       return;
@@ -2853,7 +2853,7 @@ function probeExistingMonitor(port) {
       res.on('end', () => {
         try {
           const j = JSON.parse(body);
-          resolve(j?.ok === true && j?.service === 'local-session-monitor' ? j : null);
+          resolve(j?.ok === true && j?.service === 'trace-lens' ? j : null);
         } catch { resolve(null); }
       });
     });
@@ -2894,8 +2894,8 @@ server.on('error', (err) => {
         server.listen(PORT, '127.0.0.1');
         return;
       }
-      if (PORT_AUTO) console.error(`[monitor] ports ${BASE_PORT}-${BASE_PORT + PORT_SCAN_MAX} already in use (set config.json portAutoIncrementMax or LOCAL_SESSION_MONITOR_PORT)`);
-      else console.error(`[monitor] port ${busyPort} already in use (set config.json portAutoIncrement=true or LOCAL_SESSION_MONITOR_PORT to use another port)`);
+      if (PORT_AUTO) console.error(`[monitor] ports ${BASE_PORT}-${BASE_PORT + PORT_SCAN_MAX} already in use (set config.json portAutoIncrementMax or TRACE_LENS_PORT)`);
+      else console.error(`[monitor] port ${busyPort} already in use (set config.json portAutoIncrement=true or TRACE_LENS_PORT to use another port)`);
       process.exit(2);
     }).catch((e) => {
       console.error('[monitor] failed to resolve port conflict:', e?.message || e);

@@ -11,7 +11,7 @@ Use the repository host's **Report a vulnerability** (private vulnerability repo
 
 ## Scope and hard boundaries / 范围与安全边界
 
-- The server binds only to `127.0.0.1` and validates the loopback `Host` header; write APIs require same-origin `Origin`/`Referer`, `Sec-Fetch-Site`, `X-Local-Session-Monitor: 1`, and `Content-Type: application/json`. No CORS headers are returned.
+- The server binds only to `127.0.0.1` and validates the loopback `Host` header; write APIs require same-origin `Origin`/`Referer`, `Sec-Fetch-Site`, `X-Trace-Lens: 1`, and `Content-Type: application/json`. No CORS headers are returned.
 - `/api/health`, default snapshots, `/api/handoff`, model `sourceDetail`, startup logs, and footer must not expose usernames, profile directories, repository absolute paths, or internal addresses. Process command paths are redacted to `…\filename`.
 - Do not commit secrets, tokens, private keys, personal emails, local machine paths, `.env*` files, or runtime state (`state/`, `logs/`, `run/`, `dist/`). `npm run hygiene` enforces the offline checks.
 - Auto keep-warm is disabled by default. When enabled, the saved command runs through the local shell with a 15s timeout, cooldown, and per-session limit. This is user-authorized local command execution, not a sandbox; only configure trusted commands and clear the command or disable the switch to stop it.

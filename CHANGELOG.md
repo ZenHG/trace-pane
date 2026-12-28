@@ -8,16 +8,17 @@
 
 ### 产品命名与发布形态
 
-- 公开名称定为 **本地会话观测台 / Local Session Monitor**，仓库与技能标识 `local-session-monitor`；移除“豆包监控 / Doubao Monitor”产品名，新增非官方声明（与字节跳动、豆包官方无关联）。
+- 公开名称定为 **本地会话观测台 / Trace Lens**，仓库与技能标识 `trace-lens`；移除“豆包监控 / Doubao Monitor”产品名，新增非官方声明（与字节跳动、豆包官方无关联）。
+- 仓库与技能标识更名：英文产品名改为 **Trace Lens**，仓库/技能标识由旧名迁移为 `trace-lens`；写入门禁头、环境变量、服务标识、启动项名称、发布目录与 ZIP 名称同步更新（`X-Trace-Lens`、`TRACE_LENS_*`、`service: trace-lens`、`dist\trace-lens\`、`dist\trace-lens-skill-V0.1.zip`）。
 - 商标与命名边界收紧：产品名与仓库名保持中性，不使用豆包/Doubao 作为产品名、仓库名或 LOGO/图标；首栏标题由「豆包 · 实时观测」改为「当前会话 · 实时观测」，真值徽标/提示由「豆包实读」改为「界面真值实读」，页头改为「适配豆包桌面端（非官方）」，页脚新增「非官方独立工具 · 与字节跳动 / 豆包无关联、未获官方授权或认可」；README / README.en / SKILL / LICENSING 同步商标边界与版权主体占位必须替换说明。
-- 交付结构为自包含平铺技能包：`SKILL.md` 位于根目录，与 `launch.ps1`、`server.mjs`、`index.html` 等同级；`name: local-session-monitor`、`description` 154 字符（≤ 300），可直接上传豆包工作作为自定义技能。
-- 写入门禁头与本地环境变量中性化：`X-Local-Session-Monitor: 1`、`LOCAL_SESSION_MONITOR_PORT` / `LOCAL_SESSION_MONITOR_REPO` / `LOCAL_SESSION_MONITOR_URL`，服务标识 `local-session-monitor`。
+- 交付结构为自包含平铺技能包：`SKILL.md` 位于根目录，与 `launch.ps1`、`server.mjs`、`index.html` 等同级；`name: trace-lens`、`description` 143 字符（≤ 300），可直接上传豆包工作作为自定义技能。
+- 写入门禁头与本地环境变量中性化：`X-Trace-Lens: 1`、`TRACE_LENS_PORT` / `TRACE_LENS_REPO` / `TRACE_LENS_URL`，服务标识 `trace-lens`。
 - 新增 `install-autostart.ps1` / `uninstall-autostart.ps1`：可选把启动脚本注册到当前用户启动文件夹，登录后静默拉起服务，配合豆包右侧标签页/自定义工作台实现免指令快速打开。
 
 ### 安全
 
 - 本地服务增加回环 Host 校验（仅 `127.0.0.1:<port>` / `localhost:<port>`），拒绝 DNS 重绑定。
-- 写接口（`POST /api/push`、`/api/cache/config`、`/api/catalog/refresh`）强制同源 `Origin/Referer`、`Sec-Fetch-Site` 校验、自定义头 `X-Local-Session-Monitor: 1` 与 `Content-Type: application/json`，`OPTIONS` 预检直接 405 且不返回通配 CORS 头。
+- 写接口（`POST /api/push`、`/api/cache/config`、`/api/catalog/refresh`）强制同源 `Origin/Referer`、`Sec-Fetch-Site` 校验、自定义头 `X-Trace-Lens: 1` 与 `Content-Type: application/json`，`OPTIONS` 预检直接 405 且不返回通配 CORS 头。
 - 请求体超限返回 413，非法 JSON/非对象返回 400，错误 Content-Type 返回 415。
 - 所有响应增加 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN`、`Cross-Origin-Resource-Policy: same-origin` 与 CSP。
 - 自动保温命令默认关闭；保存时清理 CR/LF/NUL 并限长 2000；UI 与文档均明确提示「通过本机 shell 执行，仅填写信任的命令」，并说明不是沙箱。
@@ -32,10 +33,12 @@
 - 自检夹具中的长数字会话 ID 全部替换为合成值（`fixture-conv-*`），并新增「15 位以上疑似长数字 ID」隐私守卫。
 - 新增 `LICENSE`（MIT）、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、`SKILL.md`；`selftest.mjs` 洗净/隐私守卫覆盖全部 16 个交付文件，并新增 `SKILL.md` 技能包结构基础校验。
 - 开源治理补强：新增英文 `README.en.md`（与中文 `README.md` 顶部互链）、`SECURITY.md`（私有漏洞报告与安全边界）、`LICENSING.md`（单一 MIT 与零第三方运行时依赖）、`CONTRIBUTING.md`、`package.json`（零依赖脚本）、`hygiene.mjs` 离线卫生门禁、`.gitattributes`（统一 LF）、`.github/workflows/ci.yml` 与 `.githooks/pre-commit`；`.gitignore` 补充 `.env*` / `*.pem` / `*.key`；`RELEASE_MANIFEST.md` 明确技能 ZIP 16 文件与仓库治理文件边界。
-- README 增加「端口选择与占用」：明确默认 47831 **不会自动顺延**，端口被其他程序占用时启动失败并提示日志；可通过 `config.json.port` 或 `LOCAL_SESSION_MONITOR_PORT` 修改，`launch.ps1` / `server.mjs` / `report.mjs` 与同源门禁共用该端口；若已有同一看板实例则输出 `MONITOR_ALREADY_RUNNING`。
-- 可选端口占用优雅降级：`config.json` 新增 `portAutoIncrement: false` 与 `portAutoIncrementMax: 20`（或环境变量 `LOCAL_SESSION_MONITOR_PORT_AUTO=1/0` 覆盖）；开启后 `server.mjs` 遇 `EADDRINUSE` 只在后续端口有界顺延（上限 100），成功后把实际 `port/basePort/pid/url` 写入 `run\server.port`；`launch.ps1` 按实际端口做健康检查并输出 `MONITOR_STARTED http://127.0.0.1:<实际端口>`，`report.mjs` 自动读取端口文件；已有同工具实例（`/api/health.service === "local-session-monitor"`）时 `launch.ps1` / `server.mjs` 直接复用或退出 0，不重复启动共享 `state/` 的第二实例；仅返回 `ok:true` 的其他服务不会被误认。默认仍快速失败退出 2；`stop.ps1` 同步清理 `run\server.pid` 与 `run\server.port`。
+- README 增加「端口选择与占用」：明确默认 47831 **不会自动顺延**，端口被其他程序占用时启动失败并提示日志；可通过 `config.json.port` 或 `TRACE_LENS_PORT` 修改，`launch.ps1` / `server.mjs` / `report.mjs` 与同源门禁共用该端口；若已有同一看板实例则输出 `MONITOR_ALREADY_RUNNING`。
+- 可选端口占用优雅降级：`config.json` 新增 `portAutoIncrement: false` 与 `portAutoIncrementMax: 20`（或环境变量 `TRACE_LENS_PORT_AUTO=1/0` 覆盖）；开启后 `server.mjs` 遇 `EADDRINUSE` 只在后续端口有界顺延（上限 100），成功后把实际 `port/basePort/pid/url` 写入 `run\server.port`；`launch.ps1` 按实际端口做健康检查并输出 `MONITOR_STARTED http://127.0.0.1:<实际端口>`，`report.mjs` 自动读取端口文件；已有同工具实例（`/api/health.service === "trace-lens"`）时 `launch.ps1` / `server.mjs` 直接复用或退出 0，不重复启动共享 `state/` 的第二实例；仅返回 `ok:true` 的其他服务不会被误认。默认仍快速失败退出 2；`stop.ps1` 同步清理 `run\server.pid` 与 `run\server.port`。
 
 ### 功能与口径
+
+- 模型选择实读兼容 Chromium Local Storage 新版序列化格式，继续从 `mode_select_value` 读取当前选中模型（不改写本地存储）。
 
 - `doubao.note` 统一为「估算超窗并保留原始估算」，移除旧「100% 截平 / 估算触顶」文案。
 - 轨迹轮询：已知轨迹文件每 500ms stat，追加事件约 0.5s 内可见；6s 粘滞窗口避免多会话并发时来回切换，并合并 5s 内相同事件。

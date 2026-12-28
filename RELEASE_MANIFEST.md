@@ -1,4 +1,4 @@
-# Release Manifest · Local Session Monitor V0.1
+# Release Manifest · Trace Lens V0.1
 
 本文件是公开仓库与发布包的文件清单说明。**技能发布 ZIP 固定包含下表 16 个交付文件（平铺、根目录直接有 `SKILL.md`）**；仓库另含一组治理文件（双语英文 README、安全策略、许可说明、贡献指南、CI 与开源卫生门禁），随 Git 仓库分发但不进入技能 ZIP。运行期 `state/`、`logs/`、`run/`、`dist/` 与私有覆盖配置不得进入 Git 仓库或发布 ZIP。
 
@@ -16,10 +16,10 @@
 | `uninstall-autostart.ps1` | 撤销自动启动快捷方式 |
 | `report.mjs` | 命令行推送任务进度到 `/api/push` |
 | `selftest.mjs` | 自检脚本（真实服务只读 + 临时隔离实例 + 无头 Chromium/CDP） |
-| `SKILL.md` | 自包含自定义技能入口（根目录、`name: local-session-monitor`、`description ≤ 300`、含非官方声明） |
+| `SKILL.md` | 自包含自定义技能入口（根目录、`name: trace-lens`、`description ≤ 300`、含非官方声明） |
 | `README.md` | 使用说明、快速打开、口径、接口、安全与隐私、已知边界、非官方声明 |
 | `CHANGELOG.md` | 版本变更记录（当前公开版 V0.1） |
-| `LICENSE` | MIT 许可证（署名 `local-session-monitor contributors`） |
+| `LICENSE` | MIT 许可证（署名 `trace-lens contributors`） |
 | `.gitignore` | 排除运行期状态、日志、临时文件、`dist/` |
 | `RELEASE_MANIFEST.md` | 本发布文件清单与发布决定 |
 
@@ -49,9 +49,9 @@
 
 ## 自包含技能包（V0.1）
 
-- 上传豆包自定义技能时，使用 `dist\local-session-monitor\` 文件夹或 `dist\local-session-monitor-skill-V0.1.zip`。
-- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: local-session-monitor`，`description` 154 字符，整包 < 16MB。技能 ZIP 保持 16 个文件平铺；仓库治理文件不进入 ZIP。
-- 包内 `launch.ps1`、`server.mjs`、`index.html` 等同级平铺，自包含运行；不依赖外部工作区路径。可用 `LOCAL_SESSION_MONITOR_HOME` 指定包目录，或由技能自动探测常见位置。
+- 上传豆包自定义技能时，使用 `dist\trace-lens\` 文件夹或 `dist\trace-lens-skill-V0.1.zip`。
+- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: trace-lens`，`description` 143 字符，整包 < 16MB。技能 ZIP 保持 16 个文件平铺；仓库治理文件不进入 ZIP。
+- 包内 `launch.ps1`、`server.mjs`、`index.html` 等同级平铺，自包含运行；不依赖外部工作区路径。可用 `TRACE_LENS_HOME` 指定包目录，或由技能自动探测常见位置。
 
 ## 首启行为
 
@@ -64,6 +64,6 @@
 1. **发布路径**：本地开源工具 + 自包含自定义技能（中性名称 + 非官方声明）；公开商店上架需企业资质与 Remote MCP 等要求，暂不走商店提审。
 2. **版本号**：当前完全定稿为 **V0.1**；正式发布后的更新再递增版本号。
 3. **自动保温命令**：保留该功能但默认关闭，界面/文档有「本机 shell 执行、非沙箱」提示与同源/自定义头门禁；公开商店版本若制作，应移除或改为白名单模板。
-4. **`LICENSE` 版权主体**：当前为通用 `local-session-monitor contributors`；如需正式法律主体/作者署名，可在公开发布前替换。
+4. **`LICENSE` 版权主体**：当前为通用 `trace-lens contributors`；如需正式法律主体/作者署名，可在公开发布前替换。
 5. **公开仓库地址 / Issues**：尚未编造 URL，发布者创建远程仓库后补充到 README。
 6. **快速打开**：通过 `install-autostart.ps1` 让服务登录后常驻；豆包内使用右侧标签页（按会话恢复）或把本技能加入个人工作台作为固定入口。

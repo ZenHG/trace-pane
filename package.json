@@ -1,5 +1,5 @@
 {
-  "name": "local-session-monitor",
+  "name": "trace-lens",
   "version": "0.1.0",
   "description": "Zero-dependency local dashboard for observing Doubao desktop session usage, model metadata, quota logs, and cache hints.",
   "private": true,
