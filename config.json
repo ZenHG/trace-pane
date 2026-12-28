@@ -1,0 +1,60 @@
+{
+  "port": 47831,
+  "repo": "",
+  "pollMs": 1000,
+  "historyPoints": 60,
+  "catalog": {
+    "autoRefresh": true,
+    "refreshTtlSec": 300,
+    "sourceDir": "",
+    "fixtureFile": ""
+  },
+  "cacheWatch": {
+    "enabled": true,
+    "ttlSec": 180,
+    "warnBeforeSec": 45,
+    "autoKeepWarm": false,
+    "cooldownSec": 60,
+    "maxPerSession": 3,
+    "command": "",
+    "commandTimeoutSec": 15
+  },
+  "categories": [
+    {
+      "id": "doubao",
+      "label": "豆包 · 实时观测",
+      "hint": "当前上下文用量 · 真实额度消耗 · 当前模型 · 热缓存 · 吞吐与首字",
+      "icon": "✦",
+      "defaultOpen": true,
+      "lazy": false,
+      "modules": []
+    },
+    {
+      "id": "project",
+      "label": "工程与构建",
+      "hint": "Git · 构建/测试进程 · 任务进度（展开后才采集）",
+      "icon": "▦",
+      "defaultOpen": false,
+      "lazy": true,
+      "modules": ["project"]
+    },
+    {
+      "id": "models",
+      "label": "模型一览",
+      "hint": "豆包模型目录 · 倍率与档位 · 真实采样对照（展开后读取，按签名保鲜）",
+      "icon": "✧",
+      "defaultOpen": false,
+      "lazy": true,
+      "modules": ["models"]
+    },
+    {
+      "id": "core",
+      "label": "系统与硬件",
+      "hint": "CPU · GPU · 内存 · 磁盘（默认关闭，展开后才读取）",
+      "icon": "◈",
+      "defaultOpen": false,
+      "lazy": true,
+      "modules": ["system"]
+    }
+  ]
+}

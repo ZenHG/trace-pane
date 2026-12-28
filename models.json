@@ -1,0 +1,1078 @@
+{
+  "meta": {
+    "title": "豆包模型一览",
+    "source": "doubao-local-model-menu",
+    "sourceLabel": "豆包本地模型选择菜单（IndexedDB 缓存）",
+    "sourceDetail": "IndexedDB\\chrome_doubao-launcher_0.indexeddb.leveldb · actionbar-skill-list · modeSelectConfigsV2 / modeSelectConfig",
+    "readAt": "2026-12-29",
+    "modelCount": 21,
+    "modeCount": 2,
+    "families": [
+      {
+        "name": "豆包",
+        "count": 4
+      },
+      {
+        "name": "DeepSeek",
+        "count": 2
+      },
+      {
+        "name": "Kimi",
+        "count": 4
+      },
+      {
+        "name": "Qwen",
+        "count": 3
+      },
+      {
+        "name": "GLM",
+        "count": 3
+      },
+      {
+        "name": "MiniMax",
+        "count": 2
+      },
+      {
+        "name": "MiMo",
+        "count": 2
+      },
+      {
+        "name": "Step",
+        "count": 1
+      }
+    ],
+    "defaultModeSelectValue": "0",
+    "note": "模型清单与价格倍率/下线标注来自豆包本地模型菜单缓存，是本地快照而非服务端实时配额或计费；当前选中模型以 Local Storage 的 mode_select_value 实读为准。"
+  },
+  "models": [
+    {
+      "key": "9",
+      "name": "豆包 2.1 Auto",
+      "tags": [
+        "小额免费"
+      ],
+      "window": 256000,
+      "windowLabel": "256k",
+      "memoryProfile": null,
+      "efforts": [
+        "自动",
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 8,
+          "name": "自动"
+        },
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "自动",
+      "defaultLevel": 8,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 9,
+      "menuType": 9,
+      "family": "豆包",
+      "priceMultiplier": null,
+      "retiring": false
+    },
+    {
+      "key": "seed-2-2-preview",
+      "name": "豆包 2.2 Turbo",
+      "tags": [
+        "限时优惠 0.05x"
+      ],
+      "window": 256000,
+      "windowLabel": "256k",
+      "memoryProfile": "256k",
+      "efforts": [
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "豆包",
+      "priceMultiplier": 0.05,
+      "retiring": false
+    },
+    {
+      "key": "person-deepseek-v4-1-flash-261017",
+      "name": "DeepSeek V4.1 Flash",
+      "tags": [
+        "1214 更新 0.01x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "DeepSeek",
+      "priceMultiplier": 0.01,
+      "retiring": false
+    },
+    {
+      "key": "seed-lite-7b",
+      "name": "豆包 2.1 Lite",
+      "tags": [
+        "限时优惠 0.01x"
+      ],
+      "window": 256000,
+      "windowLabel": "256k",
+      "memoryProfile": "256k",
+      "efforts": [
+        "自动",
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 8,
+          "name": "自动"
+        },
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "自动",
+      "defaultLevel": 8,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "豆包",
+      "priceMultiplier": 0.01,
+      "retiring": false
+    },
+    {
+      "key": "5",
+      "name": "豆包 2.1 Pro",
+      "tags": [
+        "即将下线 0.65x"
+      ],
+      "window": 256000,
+      "windowLabel": "256k",
+      "memoryProfile": null,
+      "efforts": [
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": true,
+      "itemId": 5,
+      "menuType": 5,
+      "family": "豆包",
+      "priceMultiplier": 0.65,
+      "retiring": true
+    },
+    {
+      "key": "person-kimi-k3-2-flash",
+      "name": "Kimi K3.2 Flash",
+      "tags": [
+        "新上线 0.08x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Kimi",
+      "priceMultiplier": 0.08,
+      "retiring": false
+    },
+    {
+      "key": "person-kimi-k3-1-pro-highspeed-261111",
+      "name": "Kimi K3.1 Pro 高速",
+      "tags": [
+        "1.44x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Kimi",
+      "priceMultiplier": 1.44,
+      "retiring": false
+    },
+    {
+      "key": "person-kimi-k3-1-pro-261111",
+      "name": "Kimi K3.1 Pro",
+      "tags": [
+        "0.95x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Kimi",
+      "priceMultiplier": 0.95,
+      "retiring": false
+    },
+    {
+      "key": "person-qwen4-max",
+      "name": "Qwen 4 Max",
+      "tags": [
+        "0.47x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "极高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Qwen",
+      "priceMultiplier": 0.47,
+      "retiring": false
+    },
+    {
+      "key": "person-glm-5-4",
+      "name": "GLM 5.4",
+      "tags": [
+        "0.80x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "GLM",
+      "priceMultiplier": 0.8,
+      "retiring": false
+    },
+    {
+      "key": "person-deepseek-v4-pro-ga-260813",
+      "name": "DeepSeek V4 Pro",
+      "tags": [
+        "0.46x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "DeepSeek",
+      "priceMultiplier": 0.46,
+      "retiring": false
+    },
+    {
+      "key": "person-kimi-k3-261111",
+      "name": "Kimi K3",
+      "tags": [
+        "即将下线 1.48x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Kimi",
+      "priceMultiplier": 1.48,
+      "retiring": true
+    },
+    {
+      "key": "person-glm-5-3-261111",
+      "name": "GLM 5.3",
+      "tags": [
+        "0.80x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "GLM",
+      "priceMultiplier": 0.8,
+      "retiring": false
+    },
+    {
+      "key": "person-glm-5-3-flash-261111",
+      "name": "GLM 5.3 Flash",
+      "tags": [
+        "0.08x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "GLM",
+      "priceMultiplier": 0.08,
+      "retiring": false
+    },
+    {
+      "key": "person-qwen3-8-max",
+      "name": "Qwen 3.8 Max",
+      "tags": [
+        "0.74x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "极高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Qwen",
+      "priceMultiplier": 0.74,
+      "retiring": false
+    },
+    {
+      "key": "person-qwen3-8-flash",
+      "name": "Qwen 3.8 Flash",
+      "tags": [
+        "0.05x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "高",
+        "极高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Qwen",
+      "priceMultiplier": 0.05,
+      "retiring": false
+    },
+    {
+      "key": "person-minimax-m4",
+      "name": "MiniMax M4",
+      "tags": [
+        "0.38x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "MiniMax",
+      "priceMultiplier": 0.38,
+      "retiring": false
+    },
+    {
+      "key": "person-minimax-m4-highspeed",
+      "name": "MiniMax M4 高速",
+      "tags": [
+        "0.76X"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "MiniMax",
+      "priceMultiplier": 0.76,
+      "retiring": false
+    },
+    {
+      "key": "person-mimo-v2-6-pro",
+      "name": "MiMo V2.6 Pro",
+      "tags": [
+        "0.07x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "MiMo",
+      "priceMultiplier": 0.07,
+      "retiring": false
+    },
+    {
+      "key": "person-mimo-v2-6-flash",
+      "name": "MiMo V2.6 Flash",
+      "tags": [
+        "0.03x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "MiMo",
+      "priceMultiplier": 0.03,
+      "retiring": false
+    },
+    {
+      "key": "person-step-5",
+      "name": "Step 5",
+      "tags": [
+        "0.38x"
+      ],
+      "window": 300000,
+      "windowLabel": "300k",
+      "memoryProfile": "300k_230",
+      "efforts": [
+        "低",
+        "中",
+        "高",
+        "极高",
+        "最高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        },
+        {
+          "level": 6,
+          "name": "极高"
+        },
+        {
+          "level": 7,
+          "name": "最高"
+        }
+      ],
+      "defaultEffort": "高",
+      "defaultLevel": 5,
+      "conversationModes": [
+        "办公",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 10001,
+      "menuType": 10001,
+      "family": "Step",
+      "priceMultiplier": 0.38,
+      "retiring": false
+    }
+  ],
+  "modes": [
+    {
+      "key": "0",
+      "name": "快速",
+      "tags": [],
+      "window": null,
+      "windowLabel": null,
+      "memoryProfile": null,
+      "efforts": [
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "低",
+      "defaultLevel": 3,
+      "conversationModes": [
+        "对话",
+        "创作"
+      ],
+      "needLogin": false,
+      "itemId": 0,
+      "menuType": 0,
+      "family": "对话模式"
+    },
+    {
+      "key": "3",
+      "name": "专家",
+      "tags": [
+        "即将升级到工作模式"
+      ],
+      "window": null,
+      "windowLabel": null,
+      "memoryProfile": null,
+      "efforts": [
+        "低",
+        "中",
+        "高"
+      ],
+      "effortLevels": [
+        {
+          "level": 3,
+          "name": "低"
+        },
+        {
+          "level": 4,
+          "name": "中"
+        },
+        {
+          "level": 5,
+          "name": "高"
+        }
+      ],
+      "defaultEffort": "中",
+      "defaultLevel": 4,
+      "conversationModes": [
+        "对话",
+        "创作"
+      ],
+      "needLogin": true,
+      "itemId": 3,
+      "menuType": 3,
+      "family": "对话模式"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+# Release Manifest · Local Session Monitor V0.1
+
+本文件是公开仓库与发布包的唯一文件清单说明。仓库源码 = 下表「包含」文件；「排除」项只存在于本机运行目录，不得进入 Git 仓库或发布 ZIP。
+
+## 应包含（16 个交付文件）
+
+| 文件 | 作用 |
+| --- | --- |
+| `server.mjs` | 零依赖 Node 本地服务（仅监听 127.0.0.1:47831），HTTP API、采集与状态持久化 |
+| `index.html` | 单页看板前端（四栏开合、双轨上下文、热缓存、设置） |
+| `models.json` | 内置模型目录基线快照（仅在本地菜单解析从未成功时兜底） |
+| `config.json` | 默认配置（端口、TTL、分类；`repo` 为空，不内置本机路径） |
+| `launch.ps1` | Windows 启动脚本（自动探测 Node，支持 `NODE_EXE` 覆盖） |
+| `stop.ps1` | Windows 停止脚本 |
+| `install-autostart.ps1` | 可选：当前用户启动文件夹快捷方式，登录后静默启动服务 |
+| `uninstall-autostart.ps1` | 撤销自动启动快捷方式 |
+| `report.mjs` | 命令行推送任务进度到 `/api/push` |
+| `selftest.mjs` | 自检脚本（真实服务只读 + 临时隔离实例 + 无头 Chromium/CDP） |
+| `SKILL.md` | 自包含自定义技能入口（根目录、`name: local-session-monitor`、`description ≤ 300`、含非官方声明） |
+| `README.md` | 使用说明、快速打开、口径、接口、安全与隐私、已知边界、非官方声明 |
+| `CHANGELOG.md` | 版本变更记录（当前公开版 V0.1） |
+| `LICENSE` | MIT 许可证（署名 `local-session-monitor contributors`） |
+| `.gitignore` | 排除运行期状态、日志、临时文件、`dist/` |
+| `RELEASE_MANIFEST.md` | 本发布文件清单与发布决定 |
+
+## 应排除（不进入 Git / 压缩包）
+
+- `state/`：运行期缓存（会话指标、目录缓存、日志扫描偏移、热缓存状态与配置），含本机路径/会话轨迹引用，**必须排除**。
+- `logs/`：启动器 stdout/stderr 日志，**必须排除**。
+- `run/`：PID 文件，**必须排除**。
+- `dist/`：本地打包输出（技能目录 / ZIP），已列入 `.gitignore`。
+- `.git/`（构建发布 ZIP 时排除；开源仓库本身需要）。
+- 任何 `*.log`、`*.tmp`、`*.bak`、`*.zip`、`screenshots/`、浏览器临时用户目录、`node_modules/`。
+- `config.local.json` / `*.local`：本机私有覆盖配置（如需配置 `repo` 或 `catalog.sourceDir`，建议使用环境变量或本地覆盖文件，不要改默认 `config.json` 后提交）。
+
+## 自包含技能包（V0.1）
+
+- 上传豆包自定义技能时，使用 `dist\local-session-monitor\` 文件夹或 `dist\local-session-monitor-skill-V0.1.zip`。
+- ZIP 根目录必须直接包含 `SKILL.md`（当前打包方式：目录内容直接打 zip，不额外套一层目录），`name: local-session-monitor`，`description` 146 字符，整包 < 16MB。
+- 包内 `launch.ps1`、`server.mjs`、`index.html` 等同级平铺，自包含运行；不依赖外部工作区路径。可用 `LOCAL_SESSION_MONITOR_HOME` 指定包目录，或由技能自动探测常见位置。
+
+## 首启行为
+
+- 无需预置 `state/`、`logs/`、`run/`：`node server.mjs` 首启只自动创建 `state/` 并正常监听；`logs/`、`run/` 由 `launch.ps1` 按需创建（直接 `node server.mjs` 前台运行时不会生成这两个目录）。
+- 无 `models.json` 以外数据时，默认快照仍返回基础结构，模型卡使用打包基线并标明来源；不会伪造豆包实时数据。
+- 未配置 `repo` 时不读取任何 Git 仓库，工程栏显示「未配置监测仓库」。
+
+## 发布决定与残余事项
+
+1. **发布路径**：本地开源工具 + 自包含自定义技能（中性名称 + 非官方声明）；公开商店上架需企业资质与 Remote MCP 等要求，暂不走商店提审。
+2. **版本号**：当前完全定稿为 **V0.1**；正式发布后的更新再递增版本号。
+3. **自动保温命令**：保留该功能但默认关闭，界面/文档有「本机 shell 执行、非沙箱」提示与同源/自定义头门禁；公开商店版本若制作，应移除或改为白名单模板。
+4. **`LICENSE` 版权主体**：当前为通用 `local-session-monitor contributors`；如需正式法律主体/作者署名，可在公开发布前替换。
+5. **公开仓库地址 / Issues**：尚未编造 URL，发布者创建远程仓库后补充到 README。
+6. **快速打开**：通过 `install-autostart.ps1` 让服务登录后常驻；豆包内使用右侧标签页（按会话恢复）或把本技能加入个人工作台作为固定入口。

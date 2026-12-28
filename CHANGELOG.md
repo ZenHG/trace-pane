@@ -1,0 +1,47 @@
+# Changelog
+
+当前公开版本号固定为 **V0.1**；正式发布后的更新再递增版本号。
+
+## V0.1 — 2026-12-29
+
+首个公开版本（本地开源工具 + 自包含自定义技能）。
+
+### 产品命名与发布形态
+
+- 公开名称定为 **本地会话观测台 / Local Session Monitor**，仓库与技能标识 `local-session-monitor`；移除“豆包监控 / Doubao Monitor”产品名，新增非官方声明（与字节跳动、豆包官方无关联）。
+- 交付结构为自包含平铺技能包：`SKILL.md` 位于根目录，与 `launch.ps1`、`server.mjs`、`index.html` 等同级；`name: local-session-monitor`、`description` 146 字符（≤ 300），可直接上传豆包工作作为自定义技能。
+- 写入门禁头与本地环境变量中性化：`X-Local-Session-Monitor: 1`、`LOCAL_SESSION_MONITOR_PORT` / `LOCAL_SESSION_MONITOR_REPO` / `LOCAL_SESSION_MONITOR_URL`，服务标识 `local-session-monitor`。
+- 新增 `install-autostart.ps1` / `uninstall-autostart.ps1`：可选把启动脚本注册到当前用户启动文件夹，登录后静默拉起服务，配合豆包右侧标签页/自定义工作台实现免指令快速打开。
+
+### 安全
+
+- 本地服务增加回环 Host 校验（仅 `127.0.0.1:<port>` / `localhost:<port>`），拒绝 DNS 重绑定。
+- 写接口（`POST /api/push`、`/api/cache/config`、`/api/catalog/refresh`）强制同源 `Origin/Referer`、`Sec-Fetch-Site` 校验、自定义头 `X-Local-Session-Monitor: 1` 与 `Content-Type: application/json`，`OPTIONS` 预检直接 405 且不返回通配 CORS 头。
+- 请求体超限返回 413，非法 JSON/非对象返回 400，错误 Content-Type 返回 415。
+- 所有响应增加 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN`、`Cross-Origin-Resource-Policy: same-origin` 与 CSP。
+- 自动保温命令默认关闭；保存时清理 CR/LF/NUL 并限长 2000；UI 与文档均明确提示「通过本机 shell 执行，仅填写信任的命令」，并说明不是沙箱。
+
+### 隐私与开源卫生
+
+- 移除 `config.json` 与 `server.mjs` 中的本机私有仓库路径：`repo` 改为环境变量或 `config.json` 显式配置，未配置时不读取任何仓库。
+- `/api/health`、`/api/snapshot.server` 不返回仓库路径；启动日志与事件不写入仓库/工作区路径；看板 footer 仅显示 `127.0.0.1:47831 · 本机回环只读`。
+- 模型目录 `sourceDetail` 与错误信息去除本机绝对路径（旧状态文件载入时自动洗净）。
+- 自动探测豆包 Profile、Local Storage、启动器 IndexedDB 与无头 Chromium；支持 `DOUBAO_PROFILE_DIR` / `DOUBAO_LOCAL_STORAGE_DIR` / `DOUBAO_LAUNCHER_IDB_DIR` / `CHROME_PATH` 覆盖。
+- 按需工程栏进程 `command` / `short` 的本机绝对路径（反斜杠、正斜杠盘符、UNC 与 POSIX 主目录）统一脱敏为 `…\文件名`；`git` 错误信息同样脱敏；已配置 `repo` 时 API 的 `git.repo` 仅回传目录名。
+- 自检夹具中的长数字会话 ID 全部替换为合成值（`fixture-conv-*`），并新增「15 位以上疑似长数字 ID」隐私守卫。
+- 新增 `LICENSE`（MIT）、`CHANGELOG.md`、`.gitignore`、`RELEASE_MANIFEST.md`、`SKILL.md`；`selftest.mjs` 洗净/隐私守卫覆盖全部 16 个交付文件，并新增 `SKILL.md` 技能包结构基础校验。
+
+### 功能与口径
+
+- `doubao.note` 统一为「估算超窗并保留原始估算」，移除旧「100% 截平 / 估算触顶」文案。
+- 轨迹轮询：已知轨迹文件每 500ms stat，追加事件约 0.5s 内可见；6s 粘滞窗口避免多会话并发时来回切换，并合并 5s 内相同事件。
+- 热缓存状态直接从轨迹状态推导，不再每秒重建整份豆包快照；上下文注记补充超长会话事件槽上限（40000 条 / 淘汰最早 10000 条）的边界说明。
+- 修复输入框/复选框聚焦时轮询重绘导致输入被打断；修复 GPU/内存/磁盘数值未转义的防御性缺口。
+- 新增 `:focus-visible` 样式、Toast 的 `role="status" aria-live="polite"`；`<head>` 增加空 `data:` 图标声明，消除 `/favicon.ico` 404 噪声。
+- 修复头部版本徽标截断，统一显示 `V0.1` 与 `/api/health` 的 `version: "0.1"`；修复 `report.mjs` 在 Windows 上立即退出偶发异常退出码（改为 `process.exitCode`）。
+- 页面 header/footer 与文档统一为 `V0.1`；README 增加快速打开、自包含技能包、非官方声明与发布决定说明。
+
+### 自检
+
+- 覆盖生产服务健康/安全/隐私回归、写入门禁、请求体上限、路径穿越、gzip、四分类懒加载、模型与日志实读、上下文双轨与超窗渲染、热缓存面板与预设点击、采样频率面板与后台暂停、模型目录解析与 stale 降级、真实子进程路径脱敏、`SKILL.md` 结构校验、交付文件洗净/隐私/长数字 ID/编辑器名守卫。
+- 最终实测：见 README「自检」章节（真实 passed / failed 与耗时）。

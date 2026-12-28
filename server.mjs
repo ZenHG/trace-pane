@@ -1,0 +1,2638 @@
+#!/usr/bin/env node
+/**
+ * Local Session Monitor — zero-dependency local dashboard server for Doubao Desktop.
+ * Lives inside Doubao's agent workspace (never inside a project repo).
+ *
+ * Always-on (local read-only): model selection from Doubao Local Storage; thinking effort, sampled
+ * model key and per-round real quota consumption from Doubao frontend logs (incremental tail);
+ * current-window context usage rebuilt from the session trajectory; cache-watch.
+ * On demand only (category opened): project/git data, live model catalog (pure-Node read-only
+ * launcher IndexedDB parse, signature + TTL freshness, stale fallback), system/hardware.
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import v8 from 'node:v8';
+import { execFile, exec } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SERVER_STARTED_AT = Date.now();
+const VERSION = '0.1';
+
+// ---------------------------------------------------------------- config
+let fileConfig = {};
+try { fileConfig = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); } catch {}
+const PORT = Number(process.env.LOCAL_SESSION_MONITOR_PORT || fileConfig.port || 47831);
+// Repository monitoring is strictly opt-in: env or config.json only. When empty, the project/git
+// collectors are skipped and no local repository path is ever probed, logged or exposed.
+const REPO = String(process.env.LOCAL_SESSION_MONITOR_REPO || (typeof fileConfig.repo === 'string' ? fileConfig.repo : '') || '').trim();
+const HISTORY_POINTS = Number(fileConfig.historyPoints || 60);
+const STATE_DIR = path.join(__dirname, 'state');
+const STATE_PATH = path.join(STATE_DIR, 'session-metrics.json');
+fs.mkdirSync(STATE_DIR, { recursive: true });
+
+// Category registry (single source: config.json). Every category is collapsible;
+// only open `lazy` categories trigger their on-demand collectors (shell / git / models / hardware).
+const DEFAULT_CATEGORIES = [
+  { id: 'doubao', label: '豆包 · 实时观测', hint: '当前会话 · 思考强度 · 上下文构成 · 吞吐与首字 · 额度消耗 · 热缓存', icon: '✦', defaultOpen: true, lazy: false, modules: [] },
+  { id: 'project', label: '工程与构建', hint: 'Git · 构建/测试进程 · 任务进度（展开后才采集）', icon: '▦', defaultOpen: false, lazy: true, modules: ['project'] },
+  { id: 'models', label: '模型一览', hint: '豆包模型目录 · 思考档位与倍率 · 对话模式（展开后读取）', icon: '✧', defaultOpen: false, lazy: true, modules: ['models'] },
+  { id: 'core', label: '系统与硬件', hint: 'CPU · GPU · 内存 · 磁盘（默认关闭，展开后才读取）', icon: '◈', defaultOpen: false, lazy: true, modules: ['system'] },
+];
+const CATEGORIES = Array.isArray(fileConfig.categories) && fileConfig.categories.length
+  ? fileConfig.categories.map((c) => ({ ...c, id: String(c.id || '').trim(), modules: Array.isArray(c.modules) ? c.modules : [] })).filter((c) => c.id)
+  : DEFAULT_CATEGORIES;
+const OPTIONAL_MODULES = [...new Set(CATEGORIES.filter((c) => c.lazy).flatMap((c) => c.modules))];
+
+function firstExisting(candidates, fallback) {
+  for (const c of candidates) { if (c && fs.existsSync(c)) return c; }
+  return fallback;
+}
+const GIT_EXE = process.env.GIT_EXE || firstExisting([
+  'C:\\Program Files\\Git\\cmd\\git.exe',
+  'C:\\Program Files\\Git\\bin\\git.exe',
+], 'git');
+const NVIDIA_EXE = process.env.NVIDIA_SMI || firstExisting([
+  'C:\\Windows\\System32\\nvidia-smi.exe',
+  'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
+], 'nvidia-smi');
+const PS_EXE = process.env.POWERSHELL_EXE || firstExisting([
+  'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\pwsh.exe',
+], 'powershell.exe');
+
+// ---------------------------------------------------------------- helpers
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const round1 = (v) => Math.round(v * 10) / 10;
+const round2 = (v) => Math.round(v * 100) / 100;
+const fmtDur = (ms) => {
+  if (ms == null) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
+};
+
+function run(exe, args, timeout = 4000) {
+  return new Promise((resolve) => {
+    try {
+      execFile(exe, args, { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+        resolve({
+          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          error: err ? String(err.message || err) : null,
+          stdout: stdout || '',
+          stderr: stderr || '',
+        });
+      });
+    } catch (e) {
+      resolve({ code: 1, error: String(e.message || e), stdout: '', stderr: '' });
+    }
+  });
+}
+
+// ---------------------------------------------------------------- event feed
+const feed = [];
+function addEvent(kind, text) {
+  const body = String(text);
+  const now = Date.now();
+  // Collapse identical consecutive events (e.g. repeated session reconnects / cache warnings) within 5s.
+  if (feed[0] && feed[0].kind === kind && feed[0].text === body && now - feed[0].t < 5000) { feed[0].t = now; return; }
+  feed.unshift({ t: now, kind, text: body });
+  if (feed.length > 40) feed.length = 40;
+}
+
+// ---------------------------------------------------------------- system
+const sysState = {
+  cpuPct: 0, cpuHist: [], cores: os.cpus().length, cpuModel: (os.cpus()[0]?.model || '').trim(),
+  memTotal: os.totalmem(), memUsed: 0, memPct: 0, disks: [], updatedAt: 0,
+};
+let prevCpu = null;
+function readCpuTimes() {
+  let idle = 0, total = 0;
+  for (const c of os.cpus()) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+function diskInfo(root) {
+  try {
+    const st = fs.statfsSync(root);
+    const total = st.bsize * st.blocks;
+    const free = st.bsize * st.bavail;
+    return { mount: root, totalGB: round1(total / 1e9), freeGB: round1(free / 1e9), usedPct: total > 0 ? round1(((total - free) / total) * 100) : 0 };
+  } catch { return null; }
+}
+function sampleSystem() {
+  const cur = readCpuTimes();
+  if (prevCpu) {
+    const dT = cur.total - prevCpu.total;
+    const dI = cur.idle - prevCpu.idle;
+    if (dT > 0) { sysState.cpuPct = clamp(((dT - dI) / dT) * 100, 0, 100); prevCpu = cur; }
+  } else { prevCpu = cur; }
+  sysState.cpuHist.push(round1(sysState.cpuPct));
+  if (sysState.cpuHist.length > HISTORY_POINTS) sysState.cpuHist.shift();
+  const free = os.freemem();
+  sysState.memTotal = os.totalmem();
+  sysState.memUsed = sysState.memTotal - free;
+  sysState.memPct = sysState.memTotal > 0 ? round1((sysState.memUsed / sysState.memTotal) * 100) : 0;
+  sysState.cores = os.cpus().length;
+  const roots = ['C:\\', path.parse(REPO || __dirname).root].filter((v, i, a) => v && a.indexOf(v) === i);
+  sysState.disks = roots.map(diskInfo).filter(Boolean);
+  sysState.updatedAt = Date.now();
+}
+
+// ---------------------------------------------------------------- GPU
+let gpuState = { available: false, gpus: [], primary: null, hist: [], memHist: [], updatedAt: 0, checkedAt: 0, error: '尚未采集' };
+let gpuBusy = false;
+async function sampleGpu() {
+  if (gpuBusy) return;
+  gpuBusy = true;
+  try {
+    const r = await run(NVIDIA_EXE, [
+      '--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit',
+      '--format=csv,noheader,nounits',
+    ], 3000);
+    gpuState.checkedAt = Date.now();
+    if (r.code !== 0) {
+      gpuState = { ...gpuState, available: false, error: (r.stderr || r.error || 'nvidia-smi 不可用').trim().slice(0, 200), updatedAt: Date.now() };
+      return;
+    }
+    const num = (v) => { const n = Number(String(v).replace(/[^\d.\-]/g, '')); return Number.isFinite(n) ? n : null; };
+    const gpus = r.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => {
+      const p = line.split(',').map((s) => s.trim());
+      return {
+        index: num(p[0]) ?? 0, name: p[1] || 'GPU',
+        utilPct: num(p[2]), memUsedMB: num(p[3]), memTotalMB: num(p[4]),
+        tempC: num(p[5]), powerW: num(p[6]), powerLimitW: num(p[7]),
+      };
+    });
+    if (!gpus.length) {
+      gpuState = { ...gpuState, available: false, error: 'nvidia-smi 未返回 GPU 数据', updatedAt: Date.now() };
+      return;
+    }
+    const oldHist = gpuState.hist || [];
+    const oldMemHist = gpuState.memHist || [];
+    const g = gpus[0];
+    const memPct = g.memTotalMB > 0 ? round1((g.memUsedMB / g.memTotalMB) * 100) : null;
+    gpuState = {
+      available: true, gpus, primary: { ...g, memPct },
+      hist: [...oldHist, round1(g.utilPct || 0)].slice(-HISTORY_POINTS),
+      memHist: [...oldMemHist, round1(memPct || 0)].slice(-HISTORY_POINTS),
+      updatedAt: Date.now(), checkedAt: Date.now(), error: null,
+    };
+  } finally { gpuBusy = false; }
+}
+
+// ---------------------------------------------------------------- git
+// 监测仓库只以目录名对外展示；绝对路径仅在本机进程内用于执行 git，不进入任何 API 响应
+const REPO_LABEL = REPO ? (path.basename(REPO.replace(/[\\/]+$/, '')) || 'repo') : null;
+const gitState = {
+  ok: false, configured: !!REPO, repo: REPO_LABEL, branch: null, upstream: '', detached: false, ahead: 0, behind: 0,
+  changes: [], changeTotal: 0, counts: null, commit: null, operation: null, dist: null,
+  updatedAt: 0, error: '尚未采集',
+};
+let gitBusy = false;
+let gitDir = null;
+let lastGitKey = null;
+async function sampleGit() {
+  if (gitBusy) return;
+  if (!REPO) {
+    gitState.ok = false; gitState.configured = false; gitState.repo = null;
+    gitState.error = '未配置监测仓库（可用环境变量 LOCAL_SESSION_MONITOR_REPO 或 config.json 的 repo 指定）';
+    gitState.updatedAt = Date.now();
+    return;
+  }
+  gitBusy = true;
+  try {
+    if (!gitDir) {
+      const gd = await run(GIT_EXE, ['-C', REPO, 'rev-parse', '--absolute-git-dir'], 2500);
+      if (gd.code === 0) gitDir = gd.stdout.trim();
+    }
+    const st = await run(GIT_EXE, ['-C', REPO, 'status', '--porcelain=v1', '-b', '--untracked-files=normal'], 5000);
+    if (st.code !== 0) {
+      gitState.ok = false;
+      gitState.error = redactCommand((st.stderr || st.error || 'git status 失败').trim()).slice(0, 240);
+      gitState.updatedAt = Date.now();
+      return;
+    }
+    const lines = st.stdout.split(/\r?\n/).filter(Boolean);
+    const head = lines.shift() || '';
+    let branch = '', upstream = '', detached = false, ahead = 0, behind = 0;
+    if (head.startsWith('## ')) {
+      let h = head.slice(3).trim();
+      const ab = h.match(/\[(.*?)\]/);
+      if (ab) {
+        const a = ab[1].match(/ahead (\d+)/); if (a) ahead = Number(a[1]);
+        const b = ab[1].match(/behind (\d+)/); if (b) behind = Number(b[1]);
+        h = h.replace(/\s*\[.*?\]\s*/g, ' ').trim();
+      }
+      if (h.startsWith('HEAD (no branch)')) { branch = '(detached)'; detached = true; }
+      else {
+        const parts = h.split('...');
+        branch = (parts[0] || '').trim();
+        upstream = (parts[1] || '').trim();
+      }
+    }
+    const changes = lines.map((l) => ({ code: l.slice(0, 2), path: l.slice(3) }));
+    const counts = { modified: 0, added: 0, deleted: 0, renamed: 0, untracked: 0, other: 0 };
+    for (const c of changes) {
+      if (c.code === '??') counts.untracked++;
+      else if (c.code.includes('U')) counts.other++;
+      else if (c.code.includes('R')) counts.renamed++;
+      else if (c.code.includes('D')) counts.deleted++;
+      else if (c.code.includes('A')) counts.added++;
+      else if (c.code.includes('M') || c.code.includes('T')) counts.modified++;
+      else counts.other++;
+    }
+    let commit = null;
+    const lg = await run(GIT_EXE, ['-C', REPO, 'log', '-1', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s'], 3000);
+    if (lg.code === 0 && lg.stdout.trim()) {
+      const p = lg.stdout.trim().split('\x1f');
+      commit = { hash: p[0], short: p[1], author: p[2], date: p[3], subject: p[4] || '' };
+    }
+    let operation = null;
+    if (gitDir) {
+      for (const [f, label] of [['MERGE_HEAD', 'merge'], ['REBASE_HEAD', 'rebase'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert'], ['BISECT_LOG', 'bisect']]) {
+        if (fs.existsSync(path.join(gitDir, f))) { operation = label; break; }
+      }
+      if (!operation && fs.existsSync(path.join(gitDir, 'rebase-merge'))) operation = 'rebase';
+      if (!operation && fs.existsSync(path.join(gitDir, 'rebase-apply'))) operation = 'rebase';
+    }
+    let dist = null;
+    try {
+      const di = fs.statSync(path.join(REPO, 'dist', 'index.html'));
+      dist = { path: 'dist/index.html', mtime: di.mtimeMs, size: di.size };
+    } catch {}
+    gitState.ok = true; gitState.error = null;
+    gitState.branch = branch; gitState.upstream = upstream; gitState.detached = detached;
+    gitState.ahead = ahead; gitState.behind = behind;
+    gitState.changes = changes.slice(0, 24); gitState.changeTotal = changes.length;
+    gitState.counts = counts; gitState.commit = commit; gitState.operation = operation; gitState.dist = dist;
+    gitState.updatedAt = Date.now();
+
+    const key = `${branch}|${commit?.short || ''}|${changes.length}`;
+    if (lastGitKey && lastGitKey !== key) {
+      const old = lastGitKey.split('|');
+      if (old[0] !== branch || old[1] !== (commit?.short || '')) {
+        addEvent('git', `Git → ${branch || '?'} @ ${commit?.short || '—'}${changes.length ? ` · ${changes.length} 处改动` : ' · 工作区干净'}`);
+      } else {
+        addEvent('git', `Git 改动数 → ${changes.length}`);
+      }
+    }
+    lastGitKey = key;
+  } finally { gitBusy = false; }
+}
+
+// ---------------------------------------------------------------- processes
+const KIND_LABELS = { build: '构建', test: '测试', check: '检查', blender: 'Blender', compile: '编译', other: '任务', dev: '开发' };
+const procState = { items: [], updatedAt: 0, error: null };
+let procBusy = false;
+let procFirstRun = true;
+let lastProcMap = new Map();
+
+const PS_PROC_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue';",
+  "$OutputEncoding = [Text.Encoding]::UTF8; [Console]::OutputEncoding = [Text.Encoding]::UTF8;",
+  "$pat = 'vite|tsc|esbuild|rollup|webpack|npm-cli|yarn|pnpm|bun|node_modules|scripts|blender|unittest|pytest|cargo|rustc|nvcc|cmake|make|msbuild|dotnet|gradle|mvn|go-build';",
+  "$rows = Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='blender.exe' OR Name='python.exe' OR Name='cargo.exe' OR Name='rustc.exe' OR Name='nvcc.exe' OR Name='cl.exe' OR Name='esbuild.exe' OR Name='npm.exe'\" |",
+  "  Where-Object { $_.CommandLine -and $_.CommandLine -match $pat -and $_.CommandLine -notmatch 'local-session-monitor' } |",
+  "  ForEach-Object {",
+  "    $gp = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue;",
+  "    $cmd = [string]$_.CommandLine; $kind = 'other';",
+  "    if ($_.Name -eq 'blender.exe') { $kind = 'blender' }",
+  "    elseif ($cmd -match 'unittest|pytest|verify') { $kind = 'test' }",
+  "    elseif ($_.Name -in @('cargo.exe','rustc.exe','nvcc.exe','cl.exe')) { $kind = 'compile' }",
+  "    elseif ($cmd -match 'vite|build|tsc|esbuild|rollup|webpack') { $kind = 'build' }",
+  "    elseif ($cmd -match 'node_modules|scripts') { $kind = 'check' };",
+  "    $started = $null; if ($gp -and $gp.StartTime) { try { $started = $gp.StartTime.ToString('o') } catch {} };",
+  "    [PSCustomObject]@{ pid = [int]$_.ProcessId; name = [string]$_.Name; command = $cmd; kind = $kind; memMB = $(if ($gp) { [math]::Round($gp.WorkingSet64 / 1MB, 1) } else { 0 }); cpuSec = $(if ($gp) { [math]::Round($gp.CPU, 1) } else { 0 }); startedAt = $started }",
+  "  };",
+  "if ($null -eq $rows) { '[]' } else { ConvertTo-Json -InputObject @($rows) -Compress -Depth 3 }",
+].join(' ');
+
+// 隐私脱敏：命令行里的绝对路径（含本机用户名 / 私有仓库目录）只保留末段文件名
+function redactPath(p) {
+  const parts = String(p).split(/[\\/]+/).filter(Boolean);
+  const tail = parts[parts.length - 1] || '';
+  return (p.includes('/') && !p.includes('\\')) ? '…/' + tail : '…\\' + tail;
+}
+function redactCommand(cmd) {
+  if (!cmd) return '';
+  let s = String(cmd).replace(/\s+/g, ' ').trim();
+  s = s.replace(/"((?:[A-Za-z]:[\\/]|\\\\)[^"]+)"/g, (m, p) => '"' + redactPath(p) + '"');
+  s = s.replace(/'((?:[A-Za-z]:[\\/]|\\\\)[^']+)'/g, (m, p) => '"' + redactPath(p) + '"');
+  s = s.replace(/(^|[\s=])((?:[A-Za-z]:[\\/]|\\\\)[^\s"']+)/g, (m, pre, p) => pre + redactPath(p));
+  s = s.replace(/(^|[\s=])(\/(?:home|Users|root|mnt|opt|var\/folders)\/[^\s"']+)/g, (m, pre, p) => pre + redactPath(p));
+  return s;
+}
+function shortCmd(cmd) {
+  if (!cmd) return '';
+  let s = redactCommand(cmd);
+  // strip common executable prefix noise（可能已被脱敏为 "…\node.exe"）
+  s = s.replace(/^(?:"?(?:[A-Za-z]:\\|…\\|\\)[^"]*?)?(?:node|python|blender|npm|cargo|rustc|nvcc|esbuild)\.exe"?\s*/i, '');
+  if (s.length > 150) s = s.slice(0, 147) + '…';
+  return s || redactCommand(cmd).slice(0, 150);
+}
+async function sampleProcesses() {
+  if (procBusy) return;
+  procBusy = true;
+  try {
+    const r = await run(PS_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_PROC_SCRIPT], 4500);
+    if (r.code !== 0) {
+      procState.error = (r.stderr || r.error || 'process probe failed').trim().slice(0, 200);
+      return;
+    }
+    let text = r.stdout.trim();
+    const start = text.indexOf('[');
+    if (start > 0) text = text.slice(start);
+    let data = [];
+    try { data = JSON.parse(text || '[]'); } catch { data = []; }
+    if (!Array.isArray(data)) data = data ? [data] : [];
+    const items = data.map((p) => ({
+      pid: Number(p.pid), name: String(p.name || ''), command: redactCommand(p.command), short: shortCmd(p.command),
+      kind: String(p.kind || 'other'), memMB: Number(p.memMB) || 0, cpuSec: Number(p.cpuSec) || 0,
+      startedAt: p.startedAt || null,
+    })).sort((a, b) => {
+      if (a.startedAt && b.startedAt) return String(a.startedAt).localeCompare(String(b.startedAt));
+      return a.pid - b.pid;
+    });
+    const curMap = new Map(items.map((p) => [p.pid, p]));
+    if (!procFirstRun) {
+      for (const p of items) {
+        if (!lastProcMap.has(p.pid)) {
+          addEvent('task', `任务启动 · [${KIND_LABELS[p.kind] || p.kind}] ${p.short}`);
+        }
+      }
+      for (const p of lastProcMap.values()) {
+        if (!curMap.has(p.pid)) {
+          addEvent('task', `任务结束 · ${p.short}`);
+        }
+      }
+    }
+    procFirstRun = false;
+    lastProcMap = curMap;
+    procState.items = items;
+    procState.updatedAt = Date.now();
+    procState.error = null;
+  } catch (e) {
+    procState.error = String(e.message || e).slice(0, 200);
+  } finally { procBusy = false; }
+}
+
+// ---------------------------------------------------------------- pushed tasks
+const tasks = new Map();
+function pruneTasks() {
+  const now = Date.now();
+  for (const [id, t] of tasks) {
+    if (t.status !== 'running' && now - t.updatedAt > 15 * 60 * 1000) tasks.delete(id);
+    else if (now - t.updatedAt > 3 * 60 * 60 * 1000) tasks.delete(id);
+  }
+}
+function handlePush(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, error: 'JSON object expected' };
+  if (payload.clear) { tasks.clear(); addEvent('task', '已清空面板任务'); return { ok: true, tasks: [] }; }
+  if (payload.remove) {
+    const id = String(payload.remove);
+    if (tasks.delete(id)) { addEvent('task', `已移除任务 · ${id}`); return { ok: true, removed: id }; }
+    return { ok: false, error: 'task not found' };
+  }
+  const title = String(payload.task || payload.title || payload.name || '').trim();
+  if (!title) return { ok: false, error: 'field "task" is required' };
+  const id = String(payload.id || title);
+  const prev = tasks.get(id);
+  const now = Date.now();
+  let progress = prev?.progress ?? 0;
+  if (payload.progress !== undefined && payload.progress !== null && payload.progress !== '') {
+    const n = Number(payload.progress);
+    if (Number.isFinite(n)) progress = clamp(n, 0, 100);
+  }
+  let status = ['running', 'done', 'error'].includes(payload.status) ? payload.status : (payload.status === undefined && progress >= 100 ? 'done' : (prev?.status || 'running'));
+  if (payload.status === undefined && progress >= 100) status = 'done';
+  const t = {
+    id, task: title, progress: round1(progress),
+    stage: payload.stage !== undefined ? String(payload.stage) : (prev?.stage || ''),
+    detail: payload.detail !== undefined ? String(payload.detail) : (prev?.detail || ''),
+    status, createdAt: prev?.createdAt || now, updatedAt: now,
+  };
+  tasks.set(id, t);
+  if (!prev) addEvent('task', `任务开始 · ${title}`);
+  else if (prev.status !== t.status) addEvent('task', t.status === 'done' ? `任务完成 · ${title}` : t.status === 'error' ? `任务失败 · ${title}` : `任务恢复 · ${title}`);
+  return { ok: true, task: t };
+}
+
+// ---------------------------------------------------------------- Doubao session metrics
+// The code may live in an arbitrary clone / installed skill directory, while Doubao's workspace
+// (and its .sessions trajectories) lives under `<Profile N>\.doubao\agent_mode\workspace`.
+// Resolve them separately: env override -> legacy nested layout -> most recently active profile workspace.
+const WORKSPACE_DIR = (() => {
+  if (process.env.DOUBAO_AGENT_WORKSPACE) return path.resolve(process.env.DOUBAO_AGENT_WORKSPACE);
+  const m = /^(.+[\\/]\.doubao[\\/]agent_mode[\\/]workspace)(?:[\\/]|$)/i.exec(__dirname);
+  if (m) return m[1];
+  const userData = process.env.DOUBAO_USER_DATA_DIR || path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data');
+  let best = '', bestM = -1;
+  try {
+    for (const name of fs.readdirSync(userData)) {
+      if (!/^Profile( |$)/i.test(name) && name !== 'Default') continue;
+      const ws = path.join(userData, name, '.doubao', 'agent_mode', 'workspace');
+      if (!fs.existsSync(ws)) continue;
+      let mt = -1;
+      try { mt = fs.statSync(path.join(ws, '.sessions')).mtimeMs; } catch { try { mt = fs.statSync(ws).mtimeMs; } catch {} }
+      if (mt > bestM) { bestM = mt; best = ws; }
+    }
+  } catch {}
+  return best || path.resolve(__dirname, '..');
+})();
+const SESSIONS_ROOT = process.env.DOUBAO_SESSIONS_DIR || path.join(WORKSPACE_DIR, '.sessions');
+function discoverProfileDir() {
+  // Env override first, then the profile that hosts this workspace, then the most recently active
+  // Doubao profile under the standard User Data directory (works for any Profile N / custom user).
+  if (process.env.DOUBAO_PROFILE_DIR) return path.resolve(process.env.DOUBAO_PROFILE_DIR);
+  const hostsWorkspace = path.resolve(WORKSPACE_DIR, '..', '..', '..');
+  if (fs.existsSync(path.join(hostsWorkspace, 'Local Storage')) || fs.existsSync(path.join(hostsWorkspace, 'IndexedDB'))) return hostsWorkspace;
+  const userData = process.env.DOUBAO_USER_DATA_DIR || path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data');
+  let best = '', bestMtime = -1;
+  try {
+    for (const name of fs.readdirSync(userData)) {
+      if (!/^Profile( |$)/i.test(name) && name !== 'Default') continue;
+      const dir = path.join(userData, name);
+      let mtime = -1;
+      try { mtime = fs.statSync(path.join(dir, 'Local Storage', 'leveldb')).mtimeMs; } catch {}
+      if (mtime < 0) { try { mtime = fs.statSync(path.join(dir, 'IndexedDB')).mtimeMs; } catch {} }
+      if (mtime > bestMtime) { bestMtime = mtime; best = dir; }
+    }
+  } catch {}
+  return best;
+}
+const DOUBAO_PROFILE_DIR = discoverProfileDir();
+const DOUBAO_USER_DATA_DIR = process.env.DOUBAO_USER_DATA_DIR || (DOUBAO_PROFILE_DIR ? path.dirname(DOUBAO_PROFILE_DIR) : path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data'));
+const LOCAL_STORAGE_DIR = process.env.DOUBAO_LOCAL_STORAGE_DIR || firstExisting([
+  DOUBAO_PROFILE_DIR && path.join(DOUBAO_PROFILE_DIR, 'Local Storage', 'leveldb'),
+], '');
+const FRONTEND_LOG_DIR = process.env.DOUBAO_FRONTEND_LOG_DIR || firstExisting([
+  path.join(DOUBAO_USER_DATA_DIR, 'sdk_storage', 'log'),
+], '');
+function displaySourcePath(p, kind) {
+  // Never expose the local username / profile directory in API payloads or persisted state.
+  if (kind === 'fixture') return 'menu-fixture.json';
+  if (kind === 'bundled') return 'models.json';
+  return 'IndexedDB\\chrome_doubao-launcher_0.indexeddb.leveldb';
+}
+
+function doubaoModelLabel(key) {
+  const raw = String(key || '').trim();
+  const hit = findCatalogModel(raw);
+  if (hit) return hit.name;
+  const clean = raw.replace(/^person-/, '').replace(/-\d{6}$/, '');
+  const m = /^deepseek-v(\d+)(?:-(\d+))?(?:-([a-z0-9-]+))?$/i.exec(clean);
+  if (m) {
+    const tailMap = { ga: 'GA', flash: 'Flash', pro: 'Pro', lite: 'Lite', mini: 'Mini', max: 'Max', thinking: 'Thinking' };
+    const words = m[3]
+      ? m[3].split('-').filter(Boolean).map((w) => tailMap[w.toLowerCase()] || (w[0].toUpperCase() + w.slice(1))).join(' ')
+      : '';
+    return `DeepSeek V${m[1]}${m[2] ? '.' + m[2] : ''}${words ? ' ' + words : ''}`;
+  }
+  return raw || null;
+}
+
+// Doubao persists the selected model in Local Storage (`mode_select_value`). Read it directly, read-only.
+// Per-file cache keyed by name:size:mtime: unchanged files are never re-read, only a file whose
+// size/mtime changed is scanned again (the Local Storage folder can be several MB).
+const localModelCache = { sig: '', value: null };
+const localModelFileCache = new Map();
+function readDoubaoModelSelection() {
+  const now = Date.now();
+  let files = [];
+  try {
+    files = fs.readdirSync(LOCAL_STORAGE_DIR)
+      .filter((name) => /\.(ldb|log)$/i.test(name))
+      .map((name) => {
+        try {
+          const p = path.join(LOCAL_STORAGE_DIR, name);
+          const st = fs.statSync(p);
+          return { name, path: p, size: st.size, mtimeMs: st.mtimeMs };
+        } catch { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+  } catch {}
+  const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
+  if (sig && sig === localModelCache.sig && localModelCache.value) return localModelCache.value;
+
+  const re = /mode_select_value[\x00-\x1f\x80-\xff]{1,16}([a-z][a-z0-9.\-]{4,80})/g;
+  let key = null, file = null, updatedAt = null;
+  for (const f of files) {
+    const fSig = `${f.size}:${Math.round(f.mtimeMs)}`;
+    let ent = localModelFileCache.get(f.name);
+    if (!ent || ent.sig !== fSig) {
+      let found = null;
+      try {
+        const buf = fs.readFileSync(f.path);
+        const s = buf.toString('latin1');
+        let m;
+        while ((m = re.exec(s))) found = m[1];
+      } catch {}
+      ent = { sig: fSig, key: found };
+      localModelFileCache.set(f.name, ent);
+    }
+    if (ent.key) { key = ent.key; file = f.name; updatedAt = Math.round(f.mtimeMs); }
+  }
+  const hit = key ? findCatalogModel(key) : null;
+  const value = key
+    ? {
+        available: true, key, label: hit ? hit.name : doubaoModelLabel(key),
+        catalog: hit ? {
+          family: hit.family, window: hit.window, windowLabel: hit.windowLabel,
+          memoryProfile: hit.memoryProfile, tags: hit.tags, efforts: hit.efforts,
+          defaultEffort: hit.defaultEffort, effortLevels: hit.effortLevels || [],
+          defaultLevel: hit.defaultLevel ?? null, conversationModes: hit.conversationModes,
+          retiring: hit.retiring === true, priceMultiplier: hit.priceMultiplier ?? null,
+          isMode: Array.isArray(hit.efforts) && hit.family === '对话模式',
+        } : null,
+        source: 'doubao-localstorage', sourceLabel: '豆包本地模型选择（实读）',
+        file, updatedAt, readAt: now,
+      }
+    : {
+        available: false, key: null, label: null, catalog: null,
+        source: 'doubao-localstorage', sourceLabel: '豆包本地模型选择（实读）',
+        file: null, updatedAt: null, readAt: now,
+        note: LOCAL_STORAGE_DIR ? '豆包本地存储中暂未找到 mode_select_value' : '未找到豆包本地存储目录',
+      };
+  localModelCache.sig = sig; localModelCache.value = value;
+  return value;
+}
+
+// ---------------------------------------------------------------- Doubao frontend log: incremental scanner
+// Tails the newest saman_frontend_*.log files by offset (cached in state/usage-log-cache.json) so steady-state
+// reads only appended bytes. Extracts two Doubao-native records:
+//   1) send events (message_send / before_message_sending): reasoning_effort, model_item_key, conversation id;
+//   2) commerce_usage_data_v1 inside agent_runtime_chat_cmd_delivery: per-round real quota consumption.
+const LOG_SCAN_PATH = path.join(STATE_DIR, 'usage-log-cache.json');
+const LOG_SCAN_MAX_FILES = 14; // Doubao keeps daily frontend logs and prunes old ones itself; 14 caps work while covering normal retention
+const LOG_SCAN_VERSION = 3; // bump when parser output changes so stale cached parses are rebuilt once
+const USAGE_TYPE_LABELS = { gift: '活动赠送', trial: '体验套餐', dailyFree: '每日免费创作额度', waived: '已减免', paid: '付费额度', other: '其他' };
+
+function pickLogStr(line, key) {
+  const m = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(line);
+  return m ? m[1] : null;
+}
+function pickLogNum(line, key) {
+  const m = new RegExp(`"${key}":(\\d+)`).exec(line);
+  return m ? Number(m[1]) : null;
+}
+function hashShort(s) {
+  return crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 12);
+}
+
+const logScan = {
+  loaded: false,
+  fileNames: [],
+  files: new Map(),     // name -> { offset, partial(Buffer), size, mtimeMs }
+  convSends: new Map(), // conversationId -> { count, seenAt: number[], last: sendRecord }
+  lastSendAny: null,
+  messages: new Map(),  // `${convId}|${messageId}` -> usage message (last update wins)
+  eventsSeen: 0,
+  coverage: { firstAt: null, lastAt: null },
+  scannedBytes: 0,
+  filesOnDisk: 0,
+  dirty: false,
+  lastSaveAt: 0,
+  lastError: null,
+};
+let logScanDedupe = false;
+
+function classifyPkgType(label) {
+  const s = String(label || '');
+  if (/赠送/.test(s)) return 'gift';
+  if (/体验/.test(s)) return 'trial';
+  if (/每日免费|免费创作/.test(s)) return 'dailyFree';
+  if (/减免/.test(s)) return 'waived';
+  if (/充值|付费|余额|点数|现金|通用/.test(s)) return 'paid';
+  return 'other';
+}
+
+function extractModelInfo(modelData) {
+  const out = { modelKeys: [], modelNames: [] };
+  if (!modelData || typeof modelData !== 'object') return out;
+  const tp = modelData.tracking_params || modelData.trackingParams || {};
+  // Live commerce_model_data_v1 carries model_keys inside tracking_params and model_names at the top level.
+  const keys = Array.isArray(tp.model_keys) ? tp.model_keys : (Array.isArray(modelData.model_keys) ? modelData.model_keys : []);
+  const names = Array.isArray(tp.model_names) ? tp.model_names : (Array.isArray(modelData.model_names) ? modelData.model_names : []);
+  if (keys.length) out.modelKeys = keys.map(String);
+  if (names.length) out.modelNames = names.map(String);
+  return out;
+}
+
+function parseUsageMessage(usage, recv, convId, messageId, modelData) {
+  const summary = usage && usage.summary && typeof usage.summary === 'object' ? usage.summary : {};
+  const summaryLabel = String(summary.label || '').trim();
+  const summaryValue = summary.value == null ? '' : String(summary.value).trim();
+  const packages = [];
+  const rawItems = Array.isArray(usage && usage.items) ? usage.items : [];
+  for (const it of rawItems) {
+    const rawLabel = String(it && it.label != null ? it.label : '').trim();
+    const rawVal = it && it.value != null && String(it.value).trim() !== '' ? String(it.value).trim() : '';
+    if (!rawLabel && !rawVal) continue;
+    if (rawVal && /^\d+(?:\.\d+)?$/.test(rawVal)) {
+      packages.push({ type: classifyPkgType(rawLabel), label: rawLabel.replace(/^本轮消耗/, ''), rawLabel, amount: Number(rawVal) });
+    } else if (rawLabel) {
+      // Multi-package rounds embed amounts inside the label, e.g. "本轮消耗活动赠送 73.94、体验套餐 5.86".
+      let embedded = false;
+      for (const part of rawLabel.split(/[、;；]/).map((s) => s.trim()).filter(Boolean)) {
+        const m = /^(.*?)\s*(\d+(?:\.\d+)?)\s*$/.exec(part);
+        if (m && m[1]) { embedded = true; packages.push({ type: classifyPkgType(m[1]), label: m[1].trim().replace(/^本轮消耗/, ''), rawLabel: m[1].trim(), amount: Number(m[2]) }); }
+      }
+      if (!embedded) packages.push({ type: classifyPkgType(rawLabel), label: rawLabel.replace(/^本轮消耗/, ''), rawLabel, amount: null });
+    }
+  }
+  const compact = Array.isArray(usage && usage.compact_items) ? usage.compact_items : [];
+  const compactVal = compact[0] && compact[0].value != null ? String(compact[0].value).trim() : '';
+  const compactType = compact[0] && compact[0].value_type != null ? String(compact[0].value_type) : '';
+  let total = null;
+  if (/^\d+(?:\.\d+)?$/.test(compactVal)) total = Number(compactVal);
+  else if (/^\d+(?:\.\d+)?$/.test(summaryValue)) total = Number(summaryValue);
+  const pkgSum = packages.reduce((a, p) => a + (p.amount || 0), 0);
+  if (total == null && pkgSum > 0) total = round2(pkgSum);
+  const zeroConsume = summaryLabel === '免费' || compactType === 'deminimis' || compactType === 'daily';
+  if (total == null && zeroConsume) total = 0;
+  if (total != null && pkgSum > 0 && total - pkgSum > 0.02) packages.push({ type: 'other', label: '未细分', rawLabel: '未细分', amount: round2(total - pkgSum) });
+  const free = total === 0 || summaryLabel === '免费';
+  const primary = packages.filter((p) => p.amount != null).sort((a, b) => b.amount - a.amount)[0] || packages[0] || null;
+  const primaryType = primary ? primary.type : (zeroConsume ? 'dailyFree' : 'other');
+  const models = extractModelInfo(modelData);
+  return {
+    convId: convId || '', messageId: messageId || '', recv: recv || 0, firstRecv: recv || 0, lastRecv: recv || 0, updates: 0,
+    total, free, summaryLabel, compactType,
+    primaryType, packages,
+    fullText: String((usage && usage.full_text) || usage.compact_full_text || ''),
+    modelKeys: models.modelKeys, modelNames: models.modelNames,
+  };
+}
+
+function applyUsageEvent(recv, convId, messageId, usage, modelData) {
+  if (!messageId && !convId) return;
+  const key = `${convId || ''}|${messageId || ''}`;
+  const prev = logScan.messages.get(key);
+  if (prev && recv < prev.lastRecv) return; // ignore stale/out-of-order updates
+  const msg = parseUsageMessage(usage, recv, convId, messageId, modelData);
+  msg.key = key;
+  msg.updates = (prev && prev.updates ? prev.updates : 0) + 1;
+  msg.firstRecv = prev && prev.firstRecv ? Math.min(prev.firstRecv, recv) : recv;
+  msg.lastRecv = recv;
+  logScan.messages.set(key, msg);
+  logScan.eventsSeen += 1;
+  if (recv) {
+    if (!logScan.coverage.firstAt || recv < logScan.coverage.firstAt) logScan.coverage.firstAt = recv;
+    if (!logScan.coverage.lastAt || recv > logScan.coverage.lastAt) logScan.coverage.lastAt = recv;
+  }
+  if (logScan.messages.size > 600) {
+    const sorted = [...logScan.messages.entries()].sort((a, b) => a[1].lastRecv - b[1].lastRecv);
+    while (sorted.length > 500) { const [k] = sorted.shift(); logScan.messages.delete(k); }
+  }
+  logScan.dirty = true;
+}
+
+function applySendEvent(info) {
+  const level = Number.isFinite(info.effortLevel) ? info.effortLevel : null;
+  if (level == null && !info.modelKey) return;
+  const rec = {
+    conversationId: info.conversationId || '', sessionId: info.sessionId || '',
+    modelKey: info.modelKey || null, modelName: info.modelName || '',
+    effortLevel: level, modeType: info.modeType || '', pageRole: info.pageRole || '',
+    sentAt: info.sentAt || 0, source: info.source || '',
+  };
+  if (rec.sentAt && (!logScan.lastSendAny || rec.sentAt >= logScan.lastSendAny.sentAt)) logScan.lastSendAny = rec;
+  if (rec.conversationId && level != null) {
+    const cur = logScan.convSends.get(rec.conversationId) || { count: 0, seenAt: [], last: null };
+    if (!rec.sentAt || !cur.seenAt.includes(rec.sentAt)) {
+      cur.count += 1;
+      if (rec.sentAt) { cur.seenAt.push(rec.sentAt); if (cur.seenAt.length > 200) cur.seenAt.shift(); }
+    }
+    if (!cur.last || rec.sentAt >= cur.last.sentAt) cur.last = rec;
+    logScan.convSends.set(rec.conversationId, cur);
+    logScan.dirty = true;
+  }
+}
+
+function handleLogLine(line) {
+  if (line.includes('commerce_usage_data_v1')) {
+    const m = /"commerce_usage_data_v1":"((?:[^"\\]|\\.)*)"/.exec(line);
+    if (m) {
+      let usage = null;
+      try { usage = JSON.parse(JSON.parse('"' + m[1] + '"')); } catch { usage = null; }
+      if (usage && typeof usage === 'object') {
+        const recv = pickLogNum(line, 'receivedAtMs') || 0;
+        const convId = pickLogStr(line, 'conv_id') || '';
+        const msgId = pickLogStr(line, 'message_id') || '';
+        let modelData = null;
+        const md = /"commerce_model_data_v1":"((?:[^"\\]|\\.)*)"/.exec(line);
+        if (md) { try { modelData = JSON.parse(JSON.parse('"' + md[1] + '"')); } catch {} }
+        applyUsageEvent(recv, convId, msgId, usage, modelData);
+      }
+    }
+    return;
+  }
+  if (/"eventName":"(before_message_sending|message_send)"/.test(line)) {
+    const effortRaw = (pickLogStr(line, 'reasoning_effort') ?? String(pickLogNum(line, 'reasoning_effort') ?? '')).trim();
+    const level = effortRaw === '' ? NaN : Number(effortRaw);
+    const sendKey = pickLogStr(line, 'model_item_key') || '';
+    // 豆包偶尔会写一条字段残缺的精简 before_message_sending（只有 model_item_key 没有 reasoning_effort，或反之）。
+    // 这类事件不能覆盖上一条完整发送记录，否则思考强度会变成「档位 0」、模型名变空；直接忽略。
+    if (Number.isFinite(level) && sendKey) {
+      applySendEvent({
+        conversationId: pickLogStr(line, 'conversation_id') || '',
+        sessionId: pickLogStr(line, 'chat_session_id') || '',
+        modelKey: sendKey,
+        modelName: pickLogStr(line, 'model_name') || '',
+        effortLevel: level,
+        modeType: pickLogStr(line, 'mode_type') || '',
+        pageRole: pickLogStr(line, 'page_role') || '',
+        sentAt: pickLogNum(line, 'query_send_timestamp') || pickLogNum(line, 'receivedAtMs') || 0,
+        source: line.includes('before_message_sending') ? 'before_message_sending' : 'message_send',
+      });
+    }
+  }
+}
+
+function listFrontendLogFiles() {
+  if (!FRONTEND_LOG_DIR) return { files: [], total: 0 };
+  try {
+    const names = fs.readdirSync(FRONTEND_LOG_DIR).filter((name) => /^saman_frontend_.*\.log$/i.test(name));
+    const all = names
+      .map((name) => {
+        try {
+          const p = path.join(FRONTEND_LOG_DIR, name);
+          const st = fs.statSync(p);
+          return st.size > 0 ? { name, path: p, size: st.size, mtimeMs: st.mtimeMs } : null;
+        } catch { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name) || a.mtimeMs - b.mtimeMs);
+    return { files: all.slice(-LOG_SCAN_MAX_FILES), total: names.length };
+  } catch { return { files: [], total: 0 }; }
+}
+
+function resetLogScanData(keepNames) {
+  logScan.files.clear();
+  logScan.convSends.clear();
+  logScan.messages.clear();
+  logScan.lastSendAny = null;
+  logScan.eventsSeen = 0;
+  logScan.coverage = { firstAt: null, lastAt: null };
+  logScan.scannedBytes = 0;
+  logScan.lastError = null;
+  if (keepNames) logScan.fileNames = keepNames;
+}
+
+function loadLogScanCache() {
+  try {
+    const d = JSON.parse(fs.readFileSync(LOG_SCAN_PATH, 'utf8'));
+    if (!d || Number(d.version) !== LOG_SCAN_VERSION || !Array.isArray(d.fileNames) || !Array.isArray(d.messages)) { resetLogScanData([]); return; }
+    logScan.fileNames = d.fileNames.slice();
+    for (const f of Array.isArray(d.files) ? d.files : []) {
+      if (!f || !f.name) continue;
+      logScan.files.set(f.name, {
+        offset: Number(f.offset) || 0, size: Number(f.size) || 0, mtimeMs: Number(f.mtimeMs) || 0,
+        partial: f.partialB64 ? Buffer.from(String(f.partialB64), 'base64') : Buffer.alloc(0),
+      });
+    }
+    for (const row of Array.isArray(d.convSends) ? d.convSends : []) {
+      if (!Array.isArray(row) || row.length !== 2) continue;
+      const v = row[1] || {};
+      logScan.convSends.set(String(row[0]), { count: Number(v.count) || 0, seenAt: Array.isArray(v.seenAt) ? v.seenAt : [], last: v.last || null });
+    }
+    logScan.lastSendAny = d.lastSendAny || null;
+    for (const m of d.messages) { if (m && m.key) logScan.messages.set(String(m.key), m); }
+    logScan.eventsSeen = Number(d.eventsSeen) || 0;
+    logScan.coverage = { firstAt: d.coverage?.firstAt ?? null, lastAt: d.coverage?.lastAt ?? null };
+    logScan.scannedBytes = Number(d.scannedBytes) || 0;
+  } catch { resetLogScanData([]); }
+}
+
+function saveLogScanCache() {
+  try {
+    const msgs = [...logScan.messages.values()].sort((a, b) => a.lastRecv - b.lastRecv).slice(-500);
+    const sends = [...logScan.convSends.entries()].sort((a, b) => ((b[1].last && b[1].last.sentAt) || 0) - ((a[1].last && a[1].last.sentAt) || 0)).slice(0, 100);
+    fs.writeFileSync(LOG_SCAN_PATH, JSON.stringify({
+      version: LOG_SCAN_VERSION, savedAt: Date.now(), fileNames: logScan.fileNames,
+      files: [...logScan.files.entries()].map(([name, e]) => ({ name, offset: e.offset, size: e.size, mtimeMs: e.mtimeMs, partialB64: e.partial.length ? e.partial.toString('base64') : '' })),
+      convSends: sends, lastSendAny: logScan.lastSendAny, messages: msgs,
+      eventsSeen: logScan.eventsSeen, coverage: logScan.coverage, scannedBytes: logScan.scannedBytes,
+    }));
+  } catch {}
+}
+
+// Incremental scan: only appended bytes of the newest log files are read; unchanged files cost one stat.
+function scanFrontendLogs() {
+  if (!FRONTEND_LOG_DIR) return;
+  if (logScanDedupe) return; // getSnapshot already scanned the log tail for this request
+  if (!logScan.loaded) { logScan.loaded = true; loadLogScanCache(); }
+  const { files, total } = listFrontendLogFiles();
+  logScan.filesOnDisk = total;
+  const names = files.map((f) => f.name);
+  if (names.join(',') !== logScan.fileNames.join(',')) {
+    resetLogScanData(names); // new log day or rotation: rebuild from the files currently on disk
+  }
+  let changed = false;
+  for (const f of files) {
+    let ent = logScan.files.get(f.name);
+    if (!ent) { ent = { offset: 0, partial: Buffer.alloc(0), size: 0, mtimeMs: 0 }; logScan.files.set(f.name, ent); }
+    if (f.size < ent.offset) { ent.offset = 0; ent.partial = Buffer.alloc(0); changed = true; }
+    if (f.size === ent.offset) { ent.size = f.size; ent.mtimeMs = f.mtimeMs; continue; }
+    let fd;
+    try {
+      fd = fs.openSync(f.path, 'r');
+      const CHUNK = 8 * 1024 * 1024;
+      let pos = ent.offset;
+      let pending = ent.partial;
+      while (pos < f.size) {
+        const len = Math.min(CHUNK, f.size - pos);
+        const buf = Buffer.allocUnsafe(len);
+        const n = fs.readSync(fd, buf, 0, len, pos);
+        if (n <= 0) break;
+        pos += n;
+        logScan.scannedBytes += n;
+        changed = true;
+        const chunk = pending.length ? Buffer.concat([pending, buf.subarray(0, n)]) : buf.subarray(0, n);
+        let start = 0;
+        for (let i = 0; i < chunk.length; i++) {
+          if (chunk[i] !== 0x0a) continue;
+          const seg = chunk.subarray(start, i);
+          if (seg.length > 24 && (seg.includes('commerce_usage_data_v1') || seg.includes('before_message_sending') || seg.includes('"eventName":"message_send"'))) {
+            handleLogLine(seg.toString('utf8'));
+          }
+          start = i + 1;
+        }
+        pending = Buffer.from(chunk.subarray(start));
+        if (pending.length > 32 * 1024 * 1024) pending = Buffer.alloc(0);
+      }
+      ent.offset = pos;
+      ent.partial = pending;
+      ent.size = f.size;
+      ent.mtimeMs = f.mtimeMs;
+    } catch (e) {
+      logScan.lastError = String(e.message || e).slice(0, 200);
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    }
+  }
+  if (changed && Date.now() - logScan.lastSaveAt > 4000) { logScan.lastSaveAt = Date.now(); logScan.dirty = false; saveLogScanCache(); }
+}
+
+function publicUsageMessage(m) {
+  if (!m) return null;
+  return {
+    messageId: m.messageId, convId: m.convId, recv: m.lastRecv, firstRecv: m.firstRecv, updates: m.updates,
+    total: m.total, free: m.free, summaryLabel: m.summaryLabel, primaryType: m.primaryType,
+    primaryTypeLabel: USAGE_TYPE_LABELS[m.primaryType] || '其他',
+    packages: (m.packages || []).map((p) => ({ type: p.type, typeLabel: USAGE_TYPE_LABELS[p.type] || '其他', label: p.label, amount: p.amount })),
+    fullText: m.fullText || '', modelNames: m.modelNames || [], modelKeys: m.modelKeys || [],
+  };
+}
+
+function buildUsageAggregate(list) {
+  const byType = { gift: 0, trial: 0, dailyFree: 0, waived: 0, paid: 0, other: 0 };
+  const typeCounts = {};
+  let total = 0, chargedCount = 0, freeCount = 0, unknownCount = 0, latest = null, latestCharged = null;
+  for (const m of list) {
+    if (m.total == null) unknownCount++;
+    else { total += m.total; if (m.total > 0) chargedCount++; else freeCount++; }
+    for (const p of m.packages || []) {
+      if (p.amount == null) continue;
+      byType[p.type] = round2((byType[p.type] || 0) + p.amount);
+      typeCounts[p.type] = (typeCounts[p.type] || 0) + 1;
+    }
+    if (!latest || m.lastRecv >= latest.lastRecv) latest = m;
+    if (m.total != null && m.total > 0 && (!latestCharged || m.lastRecv >= latestCharged.lastRecv)) latestCharged = m;
+  }
+  const types = Object.keys(USAGE_TYPE_LABELS)
+    .filter((t) => (byType[t] || 0) > 0 || (typeCounts[t] || 0) > 0)
+    .map((t) => ({ type: t, label: USAGE_TYPE_LABELS[t], amount: round2(byType[t] || 0), count: typeCounts[t] || 0 }));
+  return { messageCount: list.length, chargedCount, freeCount, unknownCount, total: round2(total), byType, types, latest: publicUsageMessage(latest), latestCharged: publicUsageMessage(latestCharged) };
+}
+
+function buildUsageSnapshot(cid, now = Date.now()) {
+  scanFrontendLogs();
+  const all = [...logScan.messages.values()];
+  const curList = cid ? all.filter((m) => m.convId === cid) : [];
+  let latestAny = null;
+  for (const m of all) if (!latestAny || m.lastRecv >= latestAny.lastRecv) latestAny = m;
+  const latest = publicUsageMessage(latestAny);
+  if (latest) latest.outsideCurrent = !cid || latest.convId !== cid;
+  const filesOnDisk = logScan.filesOnDisk;
+  return {
+    available: logScan.eventsSeen > 0,
+    real: true, estimated: false,
+    source: 'doubao-frontend-log-commerce', sourceLabel: '豆包前端日志 commerce_usage_data_v1（实读）',
+    current: { convId: cid || null, ...buildUsageAggregate(curList) },
+    latest,
+    coverage: {
+      files: logScan.fileNames.slice(), fileCount: logScan.fileNames.length,
+      filesOnDisk, maxFiles: LOG_SCAN_MAX_FILES,
+      firstAt: logScan.coverage.firstAt, lastAt: logScan.coverage.lastAt,
+      messageCount: logScan.messages.size, eventUpdates: logScan.eventsSeen, scannedBytes: logScan.scannedBytes,
+    },
+    typeLabels: USAGE_TYPE_LABELS,
+    balance: { available: false, label: '真实余额 · 本地未缓存', note: '豆包前端日志只记录每轮消耗事件（commerce_usage_data_v1），不含账户余额字段；本机 subscription / discount 缓存库为空，/alice/commerce 余额与配额汇总接口只在日志里留下超时/请求记录、没有响应值落盘。请在豆包「额度管理 / 常用-用量」查看真实余额。' },
+    lastError: logScan.lastError,
+    lastScanAt: now,
+    note: '实读豆包前端日志 agent_runtime_chat_cmd_delivery 中的 commerce_usage_data_v1：同一 message_id 的多次进度更新按最新值合并去重（忽略更早的乱序旧值），按 conv_id 归属会话并按消耗类型（活动赠送 / 体验套餐 / 每日免费创作额度 / 已减免 / 付费）拆分。「本轮真实消耗」取本会话最近一条计费轮；若其后还有免费/减免消息会单独标注。免费/减免轮记 0 点。只覆盖本机保留的前端日志文件（豆包按天滚动、旧文件由客户端自行清理；后端 saman_*.log 不含额度事件），不是账单接口。',
+  };
+}
+
+function readFrontendSendHistory(cid) {
+  scanFrontendLogs();
+  const file = logScan.fileNames.length ? logScan.fileNames[logScan.fileNames.length - 1] : null;
+  if (!cid) return { available: false, file, last: null, recentSends: 0 };
+  const rec = logScan.convSends.get(cid);
+  if (!rec || !rec.last) return { available: false, file, last: null, recentSends: rec ? rec.count : 0 };
+  return { available: true, file, last: rec.last, recentSends: rec.count };
+}
+
+function buildRealSampleSnapshot(modelSel, now = Date.now()) {
+  scanFrontendLogs();
+  const last = logScan.lastSendAny || null;
+  const curKey = modelSel && modelSel.available && modelSel.key ? modelSel.key : null;
+  const cur = curKey ? findCatalogModel(curKey) : null;
+  const tags = cur && Array.isArray(cur.tags) ? cur.tags : [];
+  const declaredM = /(?:^|\s)(\d{4})\s*更新/.exec(tags.join(' '));
+  const declared = declaredM ? declaredM[1] : null;
+  const key = last && last.modelKey ? String(last.modelKey) : null;
+  const suffixM = key ? /-(\d{2})(\d{2})(\d{2})$/.exec(key) : null;
+  const keyMMDD = suffixM ? suffixM[2] + suffixM[3] : null;
+  const sameModel = !!(key && curKey && key === curKey);
+  // Only comparable when the sampled key IS the currently selected catalog entry and both sides carry a version.
+  const comparable = !!(declared && keyMMDD && sameModel);
+  const mismatch = comparable && declared !== keyMMDD;
+  const status = mismatch ? 'mismatch' : (comparable ? 'match' : 'unverifiable');
+  let note;
+  if (mismatch) note = `菜单标签标称「${declared} 更新」，但最近发送实际采样的模型键为 ${key}（日期后缀 ${keyMMDD}）`;
+  else if (status === 'match') note = `最近发送采样键 ${key} 的日期后缀 ${keyMMDD} 与菜单标称版本一致`;
+  else if (last && curKey && key && key !== curKey) note = `最近一次发送采样的是 ${key}，与当前所选模型 ${curKey} 不一致（切换模型后尚未发送），暂无法与当前菜单标称版本对照`;
+  else if (last && !declared) note = `当前菜单条目没有「NNNN 更新」版本标签，无法与采样键后缀对照（采样键 ${key || '—'}）`;
+  else note = '最近发送采样键与菜单标称版本一致或无法比较';
+  return {
+    available: !!last,
+    source: 'doubao-frontend-log', sourceLabel: '豆包前端日志 before_message_sending（实读）',
+    sentAt: last ? last.sentAt : null, modelKey: key, modelName: last ? last.modelName : null,
+    effortLevel: last ? last.effortLevel : null, conversationId: last ? last.conversationId : null,
+    catalogKey: curKey, catalogTags: tags, sameModel, comparable, status,
+    declaredVersion: declared, keyVersion: keyMMDD, mismatch, note,
+    readAt: now,
+  };
+}
+function currentConversationId() {
+  const p = trajState.trackedPath;
+  if (!p) return null;
+  const parts = String(p).split(/[\\/]/);
+  const i = parts.lastIndexOf('agents');
+  return i > 0 ? parts[i - 1] : null;
+}
+function buildEffortSnapshot(modelSel) {
+  const cur = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
+  const levels = Array.isArray(cur && cur.effortLevels) ? cur.effortLevels : [];
+  const defaultLevel = cur && cur.defaultLevel != null ? Number(cur.defaultLevel) : null;
+  const defRow = levels.find((l) => Number(l.level) === defaultLevel);
+  const defaultName = defRow ? defRow.name : (cur && cur.defaultEffort) || null;
+  const hist = readFrontendSendHistory(currentConversationId());
+  let last = hist.last || null;
+  let fallbackToLatest = false;
+  if (!last && logScan.lastSendAny) {
+    // New conversations send with an empty conversation_id before the session id appears in logs.
+    const any = logScan.lastSendAny;
+    if (!any.conversationId || !modelSel || !modelSel.key || any.modelKey === modelSel.key) { last = any; fallbackToLatest = true; }
+  }
+  const base = {
+    available: false, level: null, name: null, label: '未读到', isMax: null, isDefault: null,
+    defaultLevel, defaultName, levels, levelsCount: levels.length || (cur && cur.efforts ? cur.efforts.length : 0),
+    stale: false, lastSent: null, recentSends: hist.recentSends || 0, logFile: hist.file || null,
+    source: 'doubao-frontend-log', sourceLabel: '豆包前端日志（最近发送实读）',
+    note: '尚未在豆包前端日志中定位到当前会话的发送记录；默认档位来自模型菜单，不代表当前选择。',
+  };
+  if (!last) return base;
+  const row = levels.find((l) => Number(l.level) === Number(last.effortLevel));
+  const name = row ? row.name : (Number(last.effortLevel) === defaultLevel && defaultName ? defaultName : `档位 ${last.effortLevel}`);
+  const maxLevel = levels.length ? Math.max(...levels.map((l) => Number(l.level))) : null;
+  const stale = !!(last.modelKey && modelSel && modelSel.key ? last.modelKey !== modelSel.key : (last.modelName && modelSel && modelSel.label && last.modelName !== modelSel.label));
+  return {
+    ...base, available: true, level: Number(last.effortLevel), name, label: name,
+    isMax: maxLevel != null ? Number(last.effortLevel) === maxLevel : null,
+    isDefault: defaultLevel != null ? Number(last.effortLevel) === defaultLevel : null,
+    stale, fallbackToLatest, lastSent: { ...last, effortName: name },
+    recentSends: fallbackToLatest ? 1 : hist.recentSends,
+    note: fallbackToLatest
+      ? '当前会话尚无带会话 ID 的发送记录，回退展示最近一次发送的 reasoning_effort（豆包前端日志 before_message_sending 实读）；以豆包界面为准。'
+      : '思考强度取自豆包前端日志中最近一次发送记录的 reasoning_effort，按当前模型菜单档位映射；切换模型或未发送时以豆包界面为准。',
+  };
+}
+function buildQuotaSnapshot(modelSel, comp, effort) {
+  const cur = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
+  const multRaw = cur && cur.priceMultiplier != null ? Number(cur.priceMultiplier) : null;
+  const mult = multRaw != null && Number.isFinite(multRaw) ? multRaw : null;
+  const tokensEst = comp && comp.available ? Number(comp.totalTokens) || 0 : 0;
+  const weightedEst = mult != null && tokensEst > 0 ? Math.round(tokensEst * mult) : null;
+  const last = (effort && effort.lastSent) || null;
+  return {
+    estimated: true, available: mult != null || tokensEst > 0,
+    modelName: (modelSel && modelSel.label) || (cur && cur.name) || null,
+    priceMultiplier: mult, tokensEst, weightedEst,
+    recentSends: effort ? effort.recentSends : null,
+    lastSent: last ? { sentAt: last.sentAt, modelName: last.modelName, effortLevel: last.effortLevel, effortName: last.effortName || (effort && effort.name) || null, modeType: last.modeType } : null,
+    realQuotaAvailable: false,
+    source: 'doubao-local-estimate', sourceLabel: '模型菜单倍率 × 当前会话可见内容估算',
+    note: '辅助估算（非账单）：可见内容估算 tokens × 模型菜单倍率，仅作本地换算辅助；真实每轮消耗与分类型累计见「额度消耗」卡的日志实读（commerce_usage_data_v1），真实账户余额本地未缓存。',
+  };
+}
+
+function estimateTokens(s) {
+  if (!s) return 0;
+  let cjk = 0, otherNonAscii = 0, ascii = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if ((cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff)) cjk++;
+    else if (cp > 127) otherNonAscii++;
+    else ascii++;
+  }
+  return Math.max(1, Math.round(cjk * 0.9 + otherNonAscii * 0.6 + ascii / 3.8));
+}
+
+function parseTrajEvent(o, t) {
+  const role = String(o.role || 'unknown');
+  let chars = 0, tools = [], summary = '';
+  const parts = { toolResult: 0, toolCall: 0, assistant: 0, user: 0, image: 0, other: 0 };
+  const toolCalls = [];
+  const add = (bucket, s) => {
+    if (!s) return 0;
+    const str = String(s);
+    chars += str.length;
+    const tk = estimateTokens(str);
+    parts[bucket] += tk;
+    return tk;
+  };
+  let tokensEst = 0;
+  if (role === 'assistant') {
+    if (typeof o.content === 'string') { tokensEst += add('assistant', o.content); summary = o.content.slice(0, 90); }
+    else if (Array.isArray(o.content)) { tokensEst += add('assistant', JSON.stringify(o.content)); }
+    if (Array.isArray(o.tool_calls)) {
+      for (const tc of o.tool_calls) {
+        const fn = tc?.function?.name || tc?.name || 'tool';
+        tools.push(String(fn));
+        const args = tc?.function?.arguments;
+        const tk = add('toolCall', typeof args === 'string' ? args : JSON.stringify(args ?? {}));
+        tokensEst += tk;
+        toolCalls.push({ id: tc?.id != null ? String(tc.id) : null, name: String(fn), tokens: tk });
+      }
+      if (tools.length) summary = `调用 ${tools.join(' / ')}`;
+    }
+  } else if (role === 'tool') {
+    const s = typeof o.content === 'string' ? o.content : JSON.stringify(o.content ?? '');
+    tokensEst += add('toolResult', s);
+    summary = `工具返回 ${chars} 字符`;
+  } else if (role === 'user') {
+    const s = typeof o.content === 'string' ? o.content : JSON.stringify(o.content ?? '');
+    tokensEst += add('user', s);
+    summary = s.slice(0, 70);
+  } else {
+    const s = typeof o.content === 'string' ? o.content : JSON.stringify(o.content ?? '');
+    tokensEst += add('other', s);
+    summary = s.slice(0, 70);
+  }
+  const images = Array.isArray(o.image_link_list) ? o.image_link_list : [];
+  if (images.length) add('image', JSON.stringify(images));
+  const tokenTotal = parts.toolResult + parts.toolCall + parts.assistant + parts.user + parts.image + parts.other;
+  return {
+    t, role, chars, tokensEst, tokenTotal, tools, summary, hasToolCalls: tools.length > 0,
+    parts, toolCalls, toolCallId: o.tool_call_id != null ? String(o.tool_call_id) : null, imageCount: images.length,
+  };
+}
+
+// ---------------------------------------------------------------- current-window context reconstruction (estimate + truth slot)
+// Doubao's real context usage (message ext.context_window_usage) lives only in front-end memory and is
+// never persisted locally (not in trajectory.jsonl, IndexedDB, Local Storage or frontend logs).
+// context.truth is the read-only slot reserved for that real value; context.truth.available stays false.
+// The estimate below is an explicit experience heuristic (never presented as server truth):
+//   - sum visible-content token estimates; if the sum exceeds the current model window and a newer
+//     user turn exists, re-anchor the boundary to that user turn ("boundary reset", locally counted);
+//   - inside a single turn we no longer drop old events or expose a "truncation" counter: if the raw
+//     estimate still exceeds W, overWindow=true, usedTokens = W (conservative floor) and rawUsedTokens /
+//     rawPct keep the full uncapped estimate, so the UI can label it "估算超窗" instead of showing 100%;
+//   - window changes (catalog update) replay all events with the new window; a new session clears state.
+function emptyContextState() {
+  return {
+    evToks: [], userIdx: [], totalTokens: 0, processed: 0, windowUsed: undefined,
+    boundary: 0, rawTokens: 0, overWindow: false, boundaryResets: 0, lastResetAt: null,
+  };
+}
+function pushContextEvent(ev) {
+  const ctx = trajState.context;
+  const tok = Math.max(0, Math.round(Number(ev.tokenTotal) || 0));
+  ctx.evToks.push(tok);
+  if (ev.role === 'user') ctx.userIdx.push(ctx.evToks.length - 1);
+  ctx.totalTokens += tok;
+  if (ctx.evToks.length > 40000) { // bound memory for pathological sessions
+    const drop = ctx.evToks.length - 30000;
+    ctx.evToks.splice(0, drop);
+    ctx.userIdx = ctx.userIdx.map((i) => i - drop).filter((i) => i >= 0);
+    ctx.boundary = Math.max(0, ctx.boundary - drop);
+    ctx.processed = Math.max(0, ctx.processed - drop);
+  }
+}
+function stepContext(i, W) {
+  const ctx = trajState.context;
+  ctx.rawTokens += ctx.evToks[i];
+  ctx.processed = i + 1;
+  if (!W || W <= 0) { ctx.overWindow = false; return; }
+  if (ctx.rawTokens > W) {
+    const lastUser = ctx.userIdx.length ? ctx.userIdx[ctx.userIdx.length - 1] : -1;
+    if (lastUser > ctx.boundary) {
+      // Heuristic re-anchor: when the accumulated estimate exceeds W and a newer user turn exists,
+      // count the window from that user turn onward (local reconstruction bookkeeping only).
+      ctx.boundary = lastUser; ctx.boundaryResets += 1;
+      ctx.rawTokens = 0;
+      for (let k = ctx.boundary; k <= i; k++) ctx.rawTokens += ctx.evToks[k];
+    }
+  }
+  // Never drop events inside a turn: keep the full estimate and mark over-window if it exceeds W.
+  ctx.overWindow = ctx.rawTokens > W;
+}
+function recomputeContext(W) {
+  const ctx = trajState.context;
+  ctx.boundary = 0; ctx.rawTokens = 0; ctx.overWindow = false;
+  ctx.boundaryResets = 0; ctx.lastResetAt = null; ctx.processed = 0; ctx.windowUsed = W;
+  for (let i = 0; i < ctx.evToks.length; i++) stepContext(i, W);
+}
+function ensureContextForWindow(W, now) {
+  const ctx = trajState.context;
+  if (ctx.windowUsed !== W) { recomputeContext(W); return; }
+  if (ctx.processed < ctx.evToks.length) {
+    const r0 = ctx.boundaryResets;
+    for (let i = ctx.processed; i < ctx.evToks.length; i++) stepContext(i, W);
+    if (ctx.boundaryResets > r0) ctx.lastResetAt = now;
+  }
+}
+function buildContextSnapshot(modelSel, now = Date.now()) {
+  const cur = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
+  const W = cur && Number(cur.window) > 0 ? Number(cur.window) : null;
+  const ctx = trajState.context;
+  ensureContextForWindow(W, now);
+  const available = !!trajState.trackedPath;
+  const rawUsed = available ? ctx.rawTokens : 0;
+  const used = available && W ? Math.min(rawUsed, W) : rawUsed;
+  const rawPct = available && W ? rawUsed / W : null;
+  const pct = available && W ? used / W : null;
+  const overWindow = !!(available && W && rawUsed > W);
+  let state = 'waiting';
+  if (available) {
+    if (!W) state = 'unknown-window';
+    else if (overWindow) state = 'over';
+    else if (pct >= 0.85) state = 'high';
+    else if (pct >= 0.7) state = 'warn';
+    else state = 'ok';
+  }
+  return {
+    estimated: true, available,
+    // Reserved read-only slot for Doubao's real value. Kept explicitly unavailable until a trustworthy
+    // local source exists; never filled with estimates.
+    truth: {
+      available: false, source: 'doubao-message-ext', field: 'ext.context_window_usage',
+      usedTokens: null, windowTokens: null, windowLabel: null, pct: null, readAt: null,
+      reason: '仅存在于聊天页前端内存，不落盘也不写日志，本地无法实读；以豆包「上下文用量」为准',
+      note: '仅存在于聊天页前端内存，不落盘；以豆包「上下文用量」为准',
+    },
+    windowKnown: !!W, windowTokens: W, windowLabel: cur && cur.windowLabel ? cur.windowLabel : null,
+    modelKey: modelSel && modelSel.available ? modelSel.key : null, matched: !!cur,
+    usedTokens: used, rawUsedTokens: rawUsed, totalTokens: ctx.totalTokens,
+    pct, rawPct, barPct: pct != null ? Math.min(1, Math.max(0, pct)) : 0,
+    state, overWindow, thresholds: { warn: 0.7, high: 0.85 },
+    activeEvents: ctx.evToks.length - ctx.boundary, sessionEvents: ctx.evToks.length, boundaryIdx: ctx.boundary,
+    boundaryResets: ctx.boundaryResets, lastResetAt: ctx.lastResetAt,
+    source: 'doubao-trajectory-reconstruction', sourceLabel: '豆包轨迹本地重建估算',
+    note: '双轨口径：豆包「上下文用量」实读位当前未缓存（消息 ext.context_window_usage 只存在于聊天页前端内存，不落盘也不写日志，本地无法实读）；以下为本地重建估算（经验口径，非服务端数值）：逐条累加当前会话可见内容估算 tokens；累计超过当前模型窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（边界重置）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。分母取当前模型目录窗口，未命中模型时为窗口未知、不给百分比。边界重置为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话累计（非窗口用量）。重建值可能高于或低于豆包真实上下文，真实用量以豆包「上下文用量」为准。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。',
+    readAt: now,
+  };
+}
+
+const trajState = {
+  startedAt: Date.now(),
+  trackedPath: null,
+  offset: 0,
+  partialBuf: Buffer.alloc(0),
+  lineCount: 0,
+  fileMtime: 0,
+  primarySize: 0,
+  primaryMtime: 0,
+  files: [],
+  lastScanAt: 0,
+  lastEvent: null,
+  pendingUserAt: null,
+  lastTTFT: null,
+  ttftHistory: [],
+  stepHistory: [],
+  lastStep: null,
+  tpsHistory: [],
+  lastTool: null,
+  toolHistory: [],
+  totals: { userEvents: 0, assistantSteps: 0, toolEvents: 0, tokensEst: 0 },
+  composition: emptyComposition(),
+  context: emptyContextState(),
+  callNames: new Map(),
+};
+
+let persistTimer = null;
+let persistLastBody = '';
+function persistState() {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      const { trackedPath, offset, lineCount, ttftHistory, stepHistory, toolHistory, lastTTFT, lastStep, lastTool, totals, fileMtime, composition, context } = trajState;
+      const body = JSON.stringify({
+        savedAt: Date.now(), trackedPath, offset, lineCount, fileMtime,
+        ttftHistory, stepHistory, toolHistory, lastTTFT, lastStep, lastTool, totals, composition,
+        context: { evToks: context.evToks, userIdx: context.userIdx },
+      }, null, 2);
+      // Skip writes when nothing but savedAt would change (idle session → no disk churn).
+      const stable = body.slice(body.indexOf('"trackedPath"'));
+      if (stable === persistLastBody) return;
+      persistLastBody = stable;
+      fs.writeFileSync(STATE_PATH, body);
+    } catch {}
+  }, 1200);
+}
+
+function loadPersistedState() {
+  try {
+    const d = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
+    if (d && d.trackedPath && fs.existsSync(d.trackedPath) && Number.isFinite(Number(d.offset))) {
+      trajState.trackedPath = d.trackedPath;
+      trajState.offset = Number(d.offset);
+      trajState.lineCount = Number(d.lineCount) || 0;
+      trajState.fileMtime = Number(d.fileMtime) || 0;
+      trajState.ttftHistory = Array.isArray(d.ttftHistory) ? d.ttftHistory.slice(-24) : [];
+      trajState.stepHistory = Array.isArray(d.stepHistory) ? d.stepHistory.slice(-30) : [];
+      trajState.toolHistory = Array.isArray(d.toolHistory) ? d.toolHistory.slice(-16) : [];
+      trajState.lastTTFT = d.lastTTFT ?? null;
+      trajState.lastStep = d.lastStep || null;
+      trajState.lastTool = d.lastTool || null;
+      trajState.totals = { ...trajState.totals, ...(d.totals || {}) };
+      if (d.composition && typeof d.composition === 'object') {
+        const base = emptyComposition();
+        const savedTools = d.composition.tools && typeof d.composition.tools === 'object' ? d.composition.tools : {};
+        const tools = {};
+        for (const [name, t] of Object.entries(savedTools)) {
+          if (!t || typeof t !== 'object') continue;
+          tools[name] = {
+            name: String(t.name || name),
+            calls: Number(t.calls) || 0,
+            callTokens: Number(t.callTokens) || 0,
+            resultTokens: Number(t.resultTokens) || 0,
+          };
+        }
+        trajState.composition = {
+          ...base,
+          tokens: { ...base.tokens, ...(d.composition.tokens || {}) },
+          counts: { ...base.counts, ...(d.composition.counts || {}) },
+          tools,
+          updatedAt: Number(d.composition.updatedAt) || 0,
+          complete: d.composition.complete !== false,
+        };
+      } else {
+        // Older state without composition: reconnect and rebuild from the primary trajectory.
+        trajState.trackedPath = null;
+        trajState.offset = 0;
+      }
+    }
+    if (trajState.trackedPath) {
+      if (d && d.context && Array.isArray(d.context.evToks)) {
+        const ctx = emptyContextState();
+        ctx.evToks = d.context.evToks.map((n) => Math.max(0, Math.round(Number(n) || 0)));
+        ctx.userIdx = Array.isArray(d.context.userIdx) ? d.context.userIdx.map(Number).filter((i) => i >= 0 && i < ctx.evToks.length) : [];
+        ctx.totalTokens = ctx.evToks.reduce((a, b) => a + b, 0);
+        trajState.context = ctx;
+      } else {
+        // Older state without context events: reconnect and rebuild the reconstruction.
+        trajState.trackedPath = null;
+        trajState.offset = 0;
+      }
+    }
+  } catch {}
+}
+
+function resetSessionMetrics() {
+  trajState.lastEvent = null;
+  trajState.pendingUserAt = null;
+  trajState.lastTTFT = null;
+  trajState.ttftHistory = [];
+  trajState.stepHistory = [];
+  trajState.lastStep = null;
+  trajState.lastTool = null;
+  trajState.toolHistory = [];
+  trajState.totals = { userEvents: 0, assistantSteps: 0, toolEvents: 0, tokensEst: 0 };
+  trajState.composition = emptyComposition();
+  trajState.context = emptyContextState();
+  trajState.callNames = new Map();
+  trajState.partialBuf = Buffer.alloc(0);
+}
+
+// Walking the whole sessions tree is costly when many conversations exist, so the directory walk is
+// cached: it only reruns when the sessions root mtime changes (a conversation was added/removed) or
+// every 15s as a safety net. Between walks only the known trajectory files are stat'ed.
+const trajScan = { rootMtime: -1, paths: [], fullAt: 0 };
+function findTrajectoryFiles() {
+  const now = Date.now();
+  const cutoff = now - 12 * 60 * 60 * 1000;
+  let rootMtime = -1;
+  try { rootMtime = fs.statSync(SESSIONS_ROOT).mtimeMs; } catch {}
+  if (rootMtime !== trajScan.rootMtime || now - trajScan.fullAt > 15000) {
+    const found = [];
+    (function walk(dir, depth) {
+      if (depth > 6) return;
+      let ents;
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of ents) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p, depth + 1);
+        else if (e.isFile() && e.name === 'trajectory.jsonl') found.push(p);
+      }
+    })(SESSIONS_ROOT, 0);
+    trajScan.paths = found;
+    trajScan.rootMtime = rootMtime;
+    trajScan.fullAt = now;
+  }
+  const out = [];
+  for (const p of trajScan.paths) {
+    try {
+      const s = fs.statSync(p);
+      if (s.mtimeMs >= cutoff) out.push({ path: p, size: s.size, mtimeMs: s.mtimeMs });
+    } catch {}
+  }
+  out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return out;
+}
+
+function applyTrajEvent(ev) {
+  accumulateComposition(ev);
+  const prev = trajState.lastEvent;
+  if (ev.role === 'user') {
+    trajState.pendingUserAt = ev.t;
+    trajState.totals.userEvents++;
+  } else if (ev.role === 'assistant') {
+    trajState.totals.assistantSteps++;
+    trajState.totals.tokensEst += ev.tokensEst;
+    if (trajState.pendingUserAt != null) {
+      const ms = Math.max(0, Math.round(ev.t - trajState.pendingUserAt));
+      trajState.lastTTFT = ms;
+      trajState.ttftHistory.push({ t: ev.t, ms });
+      if (trajState.ttftHistory.length > 24) trajState.ttftHistory.shift();
+      trajState.pendingUserAt = null;
+    }
+    if (prev && prev.t) {
+      const dur = ev.t - prev.t;
+      if (dur >= 80 && dur <= 60000 && ev.tokensEst > 0) {
+        const tps = round1(ev.tokensEst / (dur / 1000));
+        trajState.lastStep = { t: ev.t, durationMs: Math.round(dur), tokensEst: ev.tokensEst, chars: ev.chars, tps, tools: ev.tools };
+        trajState.stepHistory.push({ ...trajState.lastStep });
+        if (trajState.stepHistory.length > 30) trajState.stepHistory.shift();
+        trajState.tpsHistory.push({ t: ev.t, tps });
+        if (trajState.tpsHistory.length > 30) trajState.tpsHistory.shift();
+      }
+    }
+  } else if (ev.role === 'tool') {
+    trajState.totals.toolEvents++;
+    if (prev && prev.role === 'assistant' && prev.tools?.length) {
+      const dur = Math.max(0, Math.round(ev.t - prev.t));
+      const name = prev.tools[0];
+      trajState.lastTool = { t: ev.t, name, ms: dur };
+      trajState.toolHistory.push({ t: ev.t, name, ms: dur });
+      if (trajState.toolHistory.length > 16) trajState.toolHistory.shift();
+    }
+  }
+  trajState.lastEvent = ev;
+  trajState.fileMtime = Date.now();
+  persistState();
+}
+
+function countLinesOfFile(p) {
+  try {
+    const buf = fs.readFileSync(p);
+    let n = 0;
+    for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a) n++;
+    if (buf.length && buf[buf.length - 1] !== 0x0a) n++;
+    return n;
+  } catch { return 0; }
+}
+
+function switchToPrimary(primary) {
+  const now = Date.now();
+  const fresh = primary.mtimeMs > now - 8000;
+  resetSessionMetrics();
+  trajState.trackedPath = primary.path;
+  trajState.partialBuf = Buffer.alloc(0);
+  let raw = null;
+  try { if (primary.size <= 40 * 1024 * 1024) raw = fs.readFileSync(primary.path, 'utf8'); } catch {}
+  const lines = raw ? raw.split('\n').filter((s) => s.trim()) : [];
+  if (fresh && lines.length > 0 && lines.length <= 12) {
+    // Newly created / just-active session: replay existing lines as live so the first TTFT can be measured.
+    trajState.offset = primary.size;
+    trajState.lineCount = 0;
+    for (const l of lines) {
+      try { const o = JSON.parse(l); if (o && o.role) applyTrajEvent(parseTrajEvent(o, Date.now())); } catch {}
+    }
+  } else {
+    trajState.offset = primary.size;
+    trajState.lineCount = lines.length || countLinesOfFile(primary.path);
+    if (raw) {
+      const mt = primary.mtimeMs || Date.now();
+      for (const l of lines) {
+        try { const o = JSON.parse(l); if (o && typeof o === 'object' && o.role) accumulateComposition(parseTrajEvent(o, mt)); } catch {}
+      }
+    } else {
+      trajState.composition.complete = false;
+    }
+  }
+  trajState.primarySize = primary.size;
+  trajState.primaryMtime = primary.mtimeMs;
+  addEvent('session', '已连接当前会话轨迹');
+  persistState();
+}
+
+function readNewTrajLines(filePath, size) {
+  if (size <= trajState.offset) return [];
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(size - trajState.offset);
+    const n = fs.readSync(fd, buf, 0, buf.length, trajState.offset);
+    trajState.offset += n;
+    const chunk = Buffer.concat([trajState.partialBuf, buf.subarray(0, n)]);
+    let lastNl = -1;
+    for (let i = chunk.length - 1; i >= 0; i--) if (chunk[i] === 0x0a) { lastNl = i; break; }
+    if (lastNl < 0) { trajState.partialBuf = chunk; return []; }
+    const complete = chunk.subarray(0, lastNl).toString('utf8');
+    trajState.partialBuf = Buffer.from(chunk.subarray(lastNl + 1));
+    return complete.split('\n').map((s) => s.trim()).filter(Boolean);
+  } finally { fs.closeSync(fd); }
+}
+
+// Poll cadence is 500ms; the directory walk stays cached (root mtime / 15s safety net), but the
+// current tracked file is stat'ed on every poll so appended events appear within ~0.5s.
+const TRAJ_STICKY_MS = 6000; // keep the current session for a short hysteresis window to avoid flapping between concurrent sessions
+function pollTraj() {
+  const now = Date.now();
+  trajState.lastScanAt = now;
+  trajState.files = findTrajectoryFiles();
+  const newest = trajState.files[0];
+  if (!newest) return;
+  let primary = newest;
+  if (trajState.trackedPath && newest.path !== trajState.trackedPath) {
+    const cur = trajState.files.find((f) => f.path === trajState.trackedPath);
+    if (cur && now - cur.mtimeMs < TRAJ_STICKY_MS) primary = cur;
+  }
+  trajState.primarySize = primary.size;
+  trajState.primaryMtime = primary.mtimeMs;
+  if (trajState.trackedPath !== primary.path) {
+    switchToPrimary(primary);
+    return;
+  }
+  if (primary.size < trajState.offset) {
+    // File truncated/rotated: restart from its current end.
+    trajState.offset = primary.size;
+    trajState.partialBuf = Buffer.alloc(0);
+    return;
+  }
+  if (primary.size === trajState.offset) return;
+  const newLines = readNewTrajLines(primary.path, primary.size);
+  for (const l of newLines) {
+    try {
+      const o = JSON.parse(l);
+      if (o && typeof o === 'object' && o.role) applyTrajEvent(parseTrajEvent(o, Date.now()));
+      else trajState.lineCount++;
+    } catch { trajState.lineCount++; }
+  }
+}
+
+function derivePhaseInfo(now = Date.now()) {
+  const ev = trajState.lastEvent;
+  let phase = 'idle', phaseSince = null, statusText = '等待轨迹';
+  if (trajState.trackedPath) {
+    statusText = '已连接，等待活动';
+    if (ev) {
+      phaseSince = ev.t;
+      const age = now - ev.t;
+      if (ev.role === 'user') { phase = 'waiting_first'; statusText = '等待首字'; }
+      else if (ev.role === 'tool') { phase = 'generating'; statusText = '模型生成中'; }
+      else if (ev.role === 'assistant' && ev.hasToolCalls) { phase = 'tool'; statusText = `工具执行中 · ${ev.tools.join(' / ')}`; }
+      else if (ev.role === 'assistant') { phase = 'idle'; statusText = '已回复'; }
+      if (age > 15 * 60 * 1000) { phase = 'idle'; statusText = '空闲'; }
+    }
+  }
+  return { phase, phaseSince, statusText };
+}
+
+function buildDoubaoSnapshot() {
+  const now = Date.now();
+  const ev = trajState.lastEvent;
+  const { phase, phaseSince, statusText } = derivePhaseInfo(now);
+  const steps = trajState.stepHistory || [];
+  const recent = steps.slice(-10);
+  const tpsAvg = recent.length ? round1(recent.reduce((a, b) => a + b.tps, 0) / recent.length) : null;
+  const ttfts = trajState.ttftHistory || [];
+  const ttftAvg = ttfts.length ? Math.round(ttfts.reduce((a, b) => a + b.ms, 0) / ttfts.length) : null;
+  const tools = trajState.toolHistory || [];
+  const toolAvg = tools.length ? Math.round(tools.reduce((a, b) => a + b.ms, 0) / tools.length) : null;
+  const model = readDoubaoModelSelection();
+  const composition = buildCompositionSnapshot(now);
+  const usage = buildUsageSnapshot(currentConversationId(), now);
+  const effort = buildEffortSnapshot(model);
+  const context = buildContextSnapshot(model, now);
+  const realSample = buildRealSampleSnapshot(model, now);
+  return {
+    ok: !!trajState.trackedPath,
+    estimated: true,
+    note: '模型选择/思考强度/真实采样键/每轮额度消耗取自豆包本地数据与前端日志（实读）；当前上下文用量为双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地未缓存，本卡主数字为本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话构成、token/s、TTFT 与热缓存为本地估算；真实余额本地未缓存',
+    model, effort, usage, context, realSample, quota: buildQuotaSnapshot(model, composition, effort),
+    phase, phaseSince, statusText,
+    lastEvent: ev, lastEventAt: ev?.t || null,
+    idleSec: ev ? round1((now - ev.t) / 1000) : null,
+    lastTTFT: trajState.lastTTFT, ttftAvgMs: ttftAvg, ttftHistory: ttfts.slice(-16),
+    lastStep: trajState.lastStep, tpsAvg, stepHistory: steps.slice(-24),
+    lastTool: trajState.lastTool, toolAvgMs: toolAvg, toolHistory: tools.slice(-12),
+    totals: trajState.totals, lineCount: trajState.lineCount,
+    composition,
+    fileUpdatedAt: trajState.primaryMtime || null,
+  };
+}
+
+// ---------------------------------------------------------------- Doubao-native derived views (models · composition · trend)
+// Model catalog stays fresh without reading the menu on every snapshot:
+//   source signature (file name:size:mtime) + TTL gate → only re-parse when the launcher IndexedDB actually changed;
+//   parsing is read-only pure Node (LevelDB table/WAL + Snappy + V8 deserialize), never touches the running app's lock/DB;
+//   on failure the last valid catalog is kept and marked stale; bundled models.json is the final baseline.
+const MODELS_PATH = path.join(__dirname, 'models.json');
+const CATALOG_STATE_PATH = path.join(STATE_DIR, 'catalog-state.json');
+const CATALOG_DEFAULTS = { autoRefresh: true, refreshTtlSec: 300, sourceDir: '', fixtureFile: '' };
+const CATALOG_CFG = (() => {
+  const src = { ...CATALOG_DEFAULTS, ...(fileConfig.catalog && typeof fileConfig.catalog === 'object' ? fileConfig.catalog : {}) };
+  const o = {
+    autoRefresh: src.autoRefresh !== false,
+    refreshTtlSec: clamp(Math.round(Number(src.refreshTtlSec) || 300), 1, 86400),
+    sourceDir: typeof src.sourceDir === 'string' ? src.sourceDir : '',
+    fixtureFile: typeof src.fixtureFile === 'string' ? src.fixtureFile : '',
+  };
+  if (process.env.DOUBAO_CATALOG_FIXTURE) o.fixtureFile = process.env.DOUBAO_CATALOG_FIXTURE;
+  if (process.env.DOUBAO_LAUNCHER_IDB_DIR) o.sourceDir = process.env.DOUBAO_LAUNCHER_IDB_DIR;
+  return o;
+})();
+const CATALOG_FIXTURE_FILE = CATALOG_CFG.fixtureFile;
+const LAUNCHER_IDB_DIR = CATALOG_CFG.sourceDir || (DOUBAO_PROFILE_DIR ? path.join(DOUBAO_PROFILE_DIR, 'IndexedDB', 'chrome_doubao-launcher_0.indexeddb.leveldb') : '');
+const CONV_MODE_LABELS = { office: '办公', creation: '创作', chat: '对话' };
+const CATALOG_FAMILY_ORDER = ['豆包', 'DeepSeek', 'Kimi', 'Qwen', 'GLM', 'MiniMax', 'MiMo', 'Step', '其他'];
+
+const modelCatalogCache = { key: '', value: null };
+function normalizeCatalog(raw) {
+  const models = Array.isArray(raw && raw.models) ? raw.models : [];
+  const modes = Array.isArray(raw && raw.modes) ? raw.modes : [];
+  const meta = raw && raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+  const families = Array.isArray(meta.families) && meta.families.length
+    ? meta.families
+    : [...new Set(models.map((m) => m.family))].map((name) => ({ name, count: models.filter((m) => m.family === name).length }));
+  return { meta: { ...meta, modelCount: models.length, modeCount: modes.length, families }, models, modes };
+}
+function readBundledCatalog() {
+  try {
+    const st = fs.statSync(MODELS_PATH);
+    const key = `${st.size}:${st.mtimeMs}`;
+    if (modelCatalogCache.value && modelCatalogCache.key === key) return modelCatalogCache.value;
+    const val = normalizeCatalog(JSON.parse(fs.readFileSync(MODELS_PATH, 'utf8')));
+    val.meta.title = val.meta.title || '豆包模型一览';
+    val.meta.source = 'bundled';
+    val.meta.sourceLabel = '内置模型目录基线（models.json 打包快照）';
+    val.meta.sourceDetail = 'models.json';
+    val.meta.note = '当前显示的是打包基线快照；等待豆包本地菜单解析成功后会替换为实时目录。';
+    modelCatalogCache.key = key;
+    modelCatalogCache.value = val;
+    return val;
+  } catch (e) {
+    return { meta: { title: '豆包模型一览', source: 'missing', sourceLabel: '模型目录缺失', modelCount: 0, modeCount: 0, families: [], note: 'models.json 不可读：' + String(e.message || e) }, models: [], modes: [] };
+  }
+}
+
+const catalogState = {
+  catalog: null, sourceKind: 'bundled', sourceSig: null, sourceSigShort: null, sourceDetail: '',
+  sourceLabel: '', refreshedAt: null, lastCheckAt: 0, lastAttemptAt: null, lastError: null,
+  parseNote: '', stale: false, refreshCount: 0, lastDurationMs: null, refreshing: false, refreshPromise: null,
+};
+// Bump when the menu parser / validation changes: old cached catalogs are re-parsed once on next check.
+const CATALOG_PARSER_VERSION = 2;
+(function initCatalogState() {
+  const bundled = readBundledCatalog();
+  catalogState.catalog = bundled;
+  catalogState.sourceLabel = bundled.meta.sourceLabel || '内置模型目录基线';
+  catalogState.sourceDetail = bundled.meta.sourceDetail || 'models.json';
+  try {
+    const saved = JSON.parse(fs.readFileSync(CATALOG_STATE_PATH, 'utf8'));
+    if (saved && saved.parserVersion === CATALOG_PARSER_VERSION && saved.catalog && Array.isArray(saved.catalog.models) && saved.catalog.models.length) {
+      catalogState.catalog = normalizeCatalog(saved.catalog);
+      catalogState.sourceKind = 'cache';
+      catalogState.sourceSig = saved.sourceSig || null;
+      catalogState.sourceSigShort = saved.sourceSigShort || (saved.sourceSig ? hashShort(saved.sourceSig) : null);
+      catalogState.sourceDetail = saved.sourceDetail || '';
+      catalogState.sourceLabel = saved.sourceLabel || '豆包本地菜单缓存（上次成功刷新）';
+      // Old state files may contain an absolute local path; scrub it on load.
+      const isFixtureSrc = /夹具/.test(catalogState.sourceLabel);
+      const scrubDetail = (v) => (!v || path.isAbsolute(v) || /^[A-Za-z]:[\\/]/.test(v)) ? displaySourcePath('', isFixtureSrc ? 'fixture' : 'live') : v;
+      catalogState.sourceDetail = scrubDetail(catalogState.sourceDetail);
+      if (catalogState.catalog && catalogState.catalog.meta) catalogState.catalog.meta.sourceDetail = catalogState.sourceDetail;
+      catalogState.refreshedAt = saved.refreshedAt || null;
+      catalogState.refreshCount = Number(saved.refreshCount) || 0;
+      catalogState.lastDurationMs = saved.lastDurationMs ?? null;
+      catalogState.parseNote = saved.parseNote || (saved.catalog.meta && saved.catalog.meta.parseNote) || '';
+      catalogState.lastError = saved.lastError || null;
+    }
+  } catch {}
+})();
+function persistCatalogState() {
+  try {
+    if (!catalogState.catalog || catalogState.sourceKind === 'bundled') return;
+    fs.writeFileSync(CATALOG_STATE_PATH, JSON.stringify({
+      savedAt: Date.now(), parserVersion: CATALOG_PARSER_VERSION, catalog: catalogState.catalog,
+      sourceSig: catalogState.sourceSig, sourceSigShort: catalogState.sourceSigShort, sourceDetail: catalogState.sourceDetail,
+      sourceLabel: catalogState.sourceLabel, refreshedAt: catalogState.refreshedAt, refreshCount: catalogState.refreshCount,
+      lastDurationMs: catalogState.lastDurationMs, parseNote: catalogState.parseNote, lastError: catalogState.lastError,
+    }));
+  } catch {}
+}
+
+function computeCatalogSourceSig() {
+  if (CATALOG_FIXTURE_FILE) {
+    try {
+      const st = fs.statSync(CATALOG_FIXTURE_FILE);
+      const sig = `fixture:${st.size}:${Math.round(st.mtimeMs)}`;
+      return { ok: true, sig, short: hashShort(sig), detail: CATALOG_FIXTURE_FILE, label: '目录夹具文件（fixture 测试源）', fileCount: 1, totalBytes: st.size };
+    } catch (e) {
+      return { ok: false, sig: `fixture-missing:${displaySourcePath(CATALOG_FIXTURE_FILE, 'fixture')}`, short: hashShort('fixture-missing'), detail: displaySourcePath(CATALOG_FIXTURE_FILE, 'fixture'), label: '目录夹具文件', fileCount: 0, totalBytes: 0, error: '夹具文件不可读：' + String(e.code || 'unreadable') };
+    }
+  }
+  try {
+    const names = fs.readdirSync(LAUNCHER_IDB_DIR).filter((n) => /\.(ldb|log|sst)$/i.test(n)).sort();
+    let total = 0;
+    const segs = [];
+    for (const n of names) {
+      try {
+        const st = fs.statSync(path.join(LAUNCHER_IDB_DIR, n));
+        total += st.size;
+        segs.push(`${n}:${st.size}:${Math.round(st.mtimeMs)}`);
+      } catch {}
+    }
+    if (!segs.length) throw Object.assign(new Error('未找到菜单 IndexedDB 数据文件'), { code: 'ENOENT' });
+    const sig = `idb:${segs.join('|')}`;
+    return { ok: true, sig, short: hashShort(sig), detail: displaySourcePath(LAUNCHER_IDB_DIR, 'live'), label: '豆包启动器菜单 IndexedDB', fileCount: segs.length, totalBytes: total };
+  } catch (e) {
+    return { ok: false, sig: `idb-error:${String(e.code || e.message || e)}`, short: hashShort('idb-error'), detail: displaySourcePath(LAUNCHER_IDB_DIR, 'live'), label: '豆包启动器菜单 IndexedDB', fileCount: 0, totalBytes: 0, error: '菜单目录不可读：' + String(e.code || 'unreadable') };
+  }
+}
+
+function catalogFamilyOf(name, key) {
+  if (/^豆包/.test(name) || /^seed-/.test(key)) return '豆包';
+  const m = /^(DeepSeek|Kimi|Qwen|GLM|MiniMax|MiMo|Step)/i.exec(name);
+  if (!m) return '其他';
+  const hit = { deepseek: 'DeepSeek', kimi: 'Kimi', qwen: 'Qwen', glm: 'GLM', minimax: 'MiniMax', mimo: 'MiMo', step: 'Step' }[m[1].toLowerCase()];
+  return hit || m[1];
+}
+
+function parseCatalogFromMenuData(raw) {
+  const st = raw && typeof raw === 'object' ? raw : {};
+  const ms = st.state && st.state.modeSelectData ? st.state.modeSelectData : (st.modeSelectData || null);
+  if (!ms || typeof ms !== 'object') throw new Error('菜单数据结构不符：缺少 state.modeSelectData（顶层字段：' + (Object.keys(st).slice(0, 6).join(', ') || '无') + '）— 豆包菜单格式可能已变化，需要更新解析器');
+  const cfg = ms.modeSelectConfig || {};
+  const list = Array.isArray(cfg.menu_item_list) ? cfg.menu_item_list : [];
+  if (!list.length) throw new Error('菜单数据结构不符：modeSelectConfig.menu_item_list 为空或缺失（modeSelectConfig 字段：' + (Object.keys(cfg).slice(0, 6).join(', ') || '无') + '）— 豆包菜单格式可能已变化，需要更新解析器');
+  const models = [], modes = [];
+  let skipped = 0;
+  for (const m of list) {
+    if (!m || typeof m !== 'object') { skipped += 1; continue; }
+    const key = String(m.model_item_key ?? '').trim();
+    if (!key) { skipped += 1; continue; }
+    const extra = m.model_extra_params || {};
+    const windowSize = Number(extra.total_window_size) || null;
+    const tags = (Array.isArray(m.tag_list) ? m.tag_list : []).map((t) => String(t && t.text != null ? t.text : '').trim()).filter(Boolean);
+    const rec = m.reasoning_effort_config || {};
+    const options = (Array.isArray(rec.option_list) ? rec.option_list : []).map((o) => ({ level: o.level, name: o.name }));
+    const defLevel = rec.default_level ?? null;
+    const defOpt = options.find((o) => o.level === defLevel);
+    const base = {
+      key, name: String(m.name || key || '未命名'), tags, window: windowSize,
+      windowLabel: windowSize ? (windowSize % 1000 === 0 ? (windowSize / 1000) + 'k' : String(windowSize)) : null,
+      memoryProfile: extra.memory_profile || null,
+      efforts: options.map((o) => o.name), effortLevels: options,
+      defaultEffort: defOpt ? defOpt.name : null, defaultLevel: defLevel,
+      conversationModes: (Array.isArray(m.conversation_mode_list) ? m.conversation_mode_list : []).map((x) => CONV_MODE_LABELS[x] || x),
+      needLogin: m.need_login === true, itemId: m.item_id ?? null, menuType: m.menu_type ?? null,
+    };
+    if (Number(m.agent_mode) === 2) {
+      modes.push({ ...base, family: '对话模式' });
+    } else {
+      const multM = /([0-9]+(?:\.[0-9]+)?)\s*[xX]/.exec(tags.join(' '));
+      models.push({ ...base, family: catalogFamilyOf(base.name, base.key), priceMultiplier: multM ? Number(multM[1]) : null, retiring: tags.some((t) => t.includes('下线')) });
+    }
+  }
+  if (!models.length) throw new Error(`菜单结构校验失败：menu_item_list 共 ${list.length} 项，但未解析出任何模型（跳过 ${skipped} 项无效条目）— 可能字段名已变更，需要更新解析器`);
+  const noWindow = models.filter((m) => !m.window).length;
+  const noEfforts = models.filter((m) => !m.efforts.length).length;
+  if (noWindow === models.length && noEfforts === models.length) throw new Error(`菜单结构校验失败：${models.length} 个模型条目都缺少窗口与思考档位字段 — 可能豆包菜单字段已变更，需要更新解析器`);
+  const parseNote = `结构校验通过：menu_item_list ${list.length} 项 → ${models.length} 模型 / ${modes.length} 模式${skipped ? `（跳过 ${skipped} 项缺键条目）` : ''}${noWindow ? ` · ${noWindow} 个缺窗口字段` : ''}`;
+  const families = CATALOG_FAMILY_ORDER.map((name) => ({ name, count: models.filter((m) => m.family === name).length })).filter((f) => f.count > 0);
+  return normalizeCatalog({
+    meta: {
+      title: '豆包模型一览', source: 'doubao-local-model-menu',
+      parseNote,
+      sourceLabel: CATALOG_FIXTURE_FILE ? '豆包模型目录夹具（测试源）' : '豆包本地模型选择菜单（IndexedDB 实时解析）',
+      sourceDetail: displaySourcePath(CATALOG_FIXTURE_FILE || LAUNCHER_IDB_DIR, CATALOG_FIXTURE_FILE ? 'fixture' : 'live'),
+      defaultModeSelectValue: ms.defaultModeSelectValue ?? null,
+      note: '模型清单与价格倍率/下线标注来自豆包本地模型选择菜单缓存，是本地快照而非服务端实时配额或计费；当前选中模型以 Local Storage 的 mode_select_value 实读为准。',
+    },
+    models, modes,
+  });
+}
+
+// ---- Pure-Node reader for the launcher IndexedDB menu record (no Chrome, no writes to the DB)
+// Chromium stores each IndexedDB value as a SerializedScriptValue wire blob: [varint prefix][0xFF 0x11][flags][payload],
+// where flags=2 means the payload is a Snappy-compressed V8-serialized object (small values are stored plain).
+// The V8 payload itself starts with the standard 0xFF 0x0F header and is decoded with node:v8.
+function snappyDecompress(buf) {
+  let p = 0, len = 0, shift = 0, b;
+  do { if (p >= buf.length) throw new Error('snappy: truncated length'); b = buf[p++]; len |= (b & 0x7f) << shift; shift += 7; } while (b & 0x80);
+  const out = Buffer.allocUnsafe(len);
+  let o = 0;
+  while (p < buf.length && o < len) {
+    const tag = buf[p++], t = tag & 3;
+    if (t === 0) {
+      let l = tag >> 2;
+      if (l < 60) l += 1;
+      else { const n = l - 59; l = 0; for (let i = 0; i < n; i++) l |= buf[p++] << (8 * i); l = (l >>> 0) + 1; }
+      if (p + l > buf.length) l = buf.length - p;
+      buf.copy(out, o, p, p + l); p += l; o += l;
+    } else {
+      let l, off;
+      if (t === 1) { l = ((tag >> 2) & 7) + 4; off = ((tag & 0xe0) << 3) | buf[p++]; }
+      else if (t === 2) { l = (tag >> 2) + 1; off = buf.readUInt16LE(p); p += 2; }
+      else { l = (tag >> 2) + 1; off = buf.readUInt32LE(p); p += 4; }
+      if (!off || off > o) throw new Error('snappy: bad back-reference');
+      for (let i = 0; i < l && o < len; i++) { out[o] = out[o - off]; o++; }
+    }
+  }
+  return out.subarray(0, Math.min(o, len));
+}
+function readVarint(buf, p) { let r = 0, s = 0, b; do { b = buf[p++]; r += (b & 0x7f) * 2 ** s; s += 7; } while (b & 0x80); return [r, p]; }
+
+function idbParseBlock(blk) {
+  if (blk.length < 8) return [];
+  const nRestart = blk.readUInt32LE(blk.length - 4);
+  const end = blk.length - 4 - nRestart * 4;
+  if (end <= 0 || end > blk.length) return [];
+  let p = 0, prev = Buffer.alloc(0); const out = [];
+  while (p < end) {
+    let shared, nShared, nVal;
+    [shared, p] = readVarint(blk, p); [nShared, p] = readVarint(blk, p); [nVal, p] = readVarint(blk, p);
+    if (p + nShared + nVal > blk.length) break;
+    const key = Buffer.concat([prev.subarray(0, Math.min(shared, prev.length)), blk.subarray(p, p + nShared)]);
+    p += nShared; prev = key;
+    out.push({ key, value: blk.subarray(p, p + nVal) }); p += nVal;
+  }
+  return out;
+}
+// LevelDB table (.ldb): footer → index block → data blocks; returns IDB entries {key(user key), seq, type, value}.
+function idbParseTable(file) {
+  const buf = fs.readFileSync(file);
+  if (buf.length < 48) return [];
+  const ft = buf.subarray(buf.length - 48);
+  let p = 0, a, b, c, mSize;
+  [a, p] = readVarint(ft, p); [b, p] = readVarint(ft, p); [c, p] = readVarint(ft, p); [mSize, p] = readVarint(ft, p);
+  const readBlock = (off, size) => { const raw = buf.subarray(off, off + size); return off + size < buf.length && buf[off + size] === 1 ? snappyDecompress(raw) : raw; };
+  const out = [];
+  for (const idx of idbParseBlock(readBlock(c, mSize))) {
+    let bo, q, bs; [bo, q] = readVarint(idx.value, 0); [bs] = readVarint(idx.value, q);
+    if (bo + bs > buf.length || bs === 0) continue;
+    for (const kv of idbParseBlock(readBlock(bo, bs))) {
+      if (kv.key.length < 8) continue;
+      const tail = kv.key.readBigUInt64LE(kv.key.length - 8);
+      out.push({ key: kv.key.subarray(0, kv.key.length - 8), type: Number(tail & 0xffn), seq: Number(tail >> 8n), value: kv.value });
+    }
+  }
+  return out;
+}
+// LevelDB write-ahead log (.log): 32KB blocks, 7-byte record headers, WriteBatch records.
+function idbParseWal(buf) {
+  const recs = []; let pos = 0, acc = null;
+  while (pos + 7 <= buf.length) {
+    const left = 32768 - (pos % 32768);
+    if (left < 7) { pos += left; continue; }
+    const len = buf.readUInt16LE(pos + 4), type = buf[pos + 6];
+    if (len === 0 && type === 0) { pos += left; continue; }
+    if (type < 1 || type > 4 || pos + 7 + len > buf.length) break;
+    const data = buf.subarray(pos + 7, pos + 7 + len); pos += 7 + len;
+    if (type === 1) recs.push(data);
+    else if (type === 2) acc = Buffer.from(data);
+    else if (type === 3) { if (acc) acc = Buffer.concat([acc, data]); }
+    else if (type === 4 && acc) { recs.push(Buffer.concat([acc, data])); acc = null; }
+  }
+  const out = [];
+  for (const r of recs) {
+    if (r.length < 12) continue;
+    const seq0 = Number(r.readBigUInt64LE(0)), count = r.readUInt32LE(8); let p = 12;
+    for (let i = 0; i < count && p < r.length; i++) {
+      const tag = r[p++]; let kl; [kl, p] = readVarint(r, p);
+      const key = r.subarray(p, p + kl); p += kl;
+      if (tag === 1) { let vl; [vl, p] = readVarint(r, p); out.push({ key, type: 1, seq: seq0 + i, value: r.subarray(p, p + vl) }); p += vl; }
+      else if (tag === 0) out.push({ key, type: 0, seq: seq0 + i, value: null });
+    }
+  }
+  return out;
+}
+function decodeIdbSsv(v) {
+  if (!v || v.length < 16) return null;
+  let inner = v;
+  const m = v.indexOf(Buffer.from('ff1102', 'hex'));
+  if (m >= 0) { try { inner = snappyDecompress(v.subarray(m + 3)); } catch { return null; } }
+  let i = inner.indexOf(Buffer.from('ff0f', 'hex'));
+  while (i >= 0) {
+    try { return v8.deserialize(inner.subarray(i)); } catch { i = inner.indexOf(Buffer.from('ff0f', 'hex'), i + 2); }
+  }
+  return null;
+}
+
+// Reads all .ldb/.log segments of the launcher IndexedDB, keeps the newest record per key and returns the newest menu object.
+// Throws descriptive Errors (with scan stats) when files are missing, unreadable, undecodable or the menu shape changed,
+// so the caller can keep the last valid catalog, mark it stale and tell the user to update the parser.
+function extractMenuViaIdb() {
+  try {
+    if (!fs.existsSync(LAUNCHER_IDB_DIR)) throw new Error('未找到豆包启动器菜单 IndexedDB 目录（可用 DOUBAO_LAUNCHER_IDB_DIR 或 config.json catalog.sourceDir 指定）');
+    const names = fs.readdirSync(LAUNCHER_IDB_DIR).filter((n) => /\.(ldb|log|sst)$/i.test(n)).sort();
+    if (!names.length) throw new Error('菜单 IndexedDB 目录中没有 .ldb/.log 数据文件（豆包可能尚未初始化或已更换存储位置）');
+    const byKey = new Map();
+    let records = 0, filesOk = 0, errors = 0, firstErr = '';
+    for (const n of names) {
+      let rows;
+      try { rows = n.toLowerCase().endsWith('.log') ? idbParseWal(fs.readFileSync(path.join(LAUNCHER_IDB_DIR, n))) : idbParseTable(path.join(LAUNCHER_IDB_DIR, n)); }
+      catch (e) { errors++; if (!firstErr) firstErr = `${n}: ${String((e && e.message) || e).slice(0, 80)}`; continue; }
+      filesOk += 1;
+      records += rows.length;
+      for (const r of rows) {
+        const k = r.key.toString('hex'); const cur = byKey.get(k);
+        if (cur == null || r.seq > cur.seq) byKey.set(k, r);
+      }
+    }
+    const live = [...byKey.values()].filter((e) => e.type === 1 && e.value && e.value.length >= 256).sort((a, b) => b.seq - a.seq);
+    let decoded = 0, shapeIssues = 0;
+    for (const e of live) {
+      const val = decodeIdbSsv(e.value);
+      if (!val || typeof val !== 'object') continue;
+      decoded += 1;
+      const ms = val.state && val.state.modeSelectData ? val.state.modeSelectData : val.modeSelectData;
+      if (!ms || typeof ms !== 'object') continue;
+      if (!ms.modeSelectConfig || !Array.isArray(ms.modeSelectConfig.menu_item_list) || !ms.modeSelectConfig.menu_item_list.length) { shapeIssues += 1; continue; }
+      return val;
+    }
+    const diag = `数据文件 ${names.length} 个（可读 ${filesOk}${errors ? ` / 解析失败 ${errors}：${firstErr}` : ''}）、去重记录 ${byKey.size} 条、候选 ${live.length} 条、已解码 ${decoded} 条${shapeIssues ? `、结构不符 ${shapeIssues} 条` : ''}`;
+    const hint = '可能豆包更新了模型菜单的存储格式或字段结构，需要更新解析器；期间继续沿用上次有效目录（stale）。';
+    if (!live.length) throw new Error(`IndexedDB 中没有可解码的菜单候选记录（${diag}）。${hint}`);
+    if (!decoded) throw new Error(`IndexedDB 菜单记录存在但无法解码（${diag}）。${hint}`);
+    throw new Error(`IndexedDB 记录中未解码出 menu_item_list 结构（${diag}）。${hint}`);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
+
+function catalogFreshness() {
+  const ttlMs = CATALOG_CFG.refreshTtlSec * 1000;
+  return {
+    sourceKind: catalogState.sourceKind,
+    sourceLabel: catalogState.sourceLabel,
+    sourceDetail: catalogState.sourceDetail,
+    sourceSig: catalogState.sourceSigShort,
+    refreshedAt: catalogState.refreshedAt,
+    lastCheckAt: catalogState.lastCheckAt || null,
+    lastAttemptAt: catalogState.lastAttemptAt,
+    nextCheckAt: catalogState.lastCheckAt ? catalogState.lastCheckAt + ttlMs : null,
+    ttlSec: CATALOG_CFG.refreshTtlSec,
+    autoRefresh: CATALOG_CFG.autoRefresh,
+    refreshCount: catalogState.refreshCount,
+    lastDurationMs: catalogState.lastDurationMs,
+    parseNote: catalogState.parseNote || null,
+    stale: catalogState.stale,
+    staleReason: catalogState.stale ? (catalogState.lastError || '刷新失败') : null,
+    lastError: catalogState.lastError,
+    refreshing: catalogState.refreshing,
+    fixture: !!CATALOG_FIXTURE_FILE,
+    baseline: catalogState.sourceKind === 'bundled',
+  };
+}
+
+function refreshCatalog({ reason = 'manual', forceReparse = false } = {}) {
+  if (catalogState.refreshPromise) return catalogState.refreshPromise;
+  const started = Date.now();
+  catalogState.lastAttemptAt = started;
+  catalogState.refreshing = true;
+  const p = (async () => {
+    const sigInfo = computeCatalogSourceSig();
+    if (!forceReparse && catalogState.sourceKind !== 'bundled' && !catalogState.stale && sigInfo.ok && sigInfo.sig === catalogState.sourceSig) {
+      // Source signature unchanged: do not re-read or rebuild the catalog.
+      catalogState.lastCheckAt = Date.now(); catalogState.stale = false; catalogState.lastError = null;
+      catalogState.refreshing = false;
+      return { ok: true, changed: false, reused: true, sig: sigInfo.short, freshness: catalogFreshness() };
+    }
+    try {
+      const raw = CATALOG_FIXTURE_FILE ? JSON.parse(fs.readFileSync(CATALOG_FIXTURE_FILE, 'utf8')) : await extractMenuViaIdb();
+      const built = parseCatalogFromMenuData(raw);
+      built.meta.sourceLabel = CATALOG_FIXTURE_FILE ? '豆包模型目录夹具（测试源）' : '豆包本地模型选择菜单（IndexedDB 实时解析）';
+      built.meta.sourceDetail = sigInfo.detail;
+      const now = Date.now();
+      catalogState.catalog = built;
+      catalogState.sourceKind = 'live';
+      catalogState.sourceSig = sigInfo.sig;
+      catalogState.sourceSigShort = sigInfo.short;
+      catalogState.sourceDetail = sigInfo.detail;
+      catalogState.sourceLabel = built.meta.sourceLabel;
+      catalogState.refreshedAt = now;
+      catalogState.lastCheckAt = now;
+      catalogState.lastError = null;
+      catalogState.parseNote = built.meta.parseNote || '';
+      catalogState.stale = false;
+      catalogState.refreshCount += 1;
+      catalogState.lastDurationMs = now - started;
+      catalogState.refreshing = false;
+      persistCatalogState();
+      addEvent('info', `模型目录已刷新：${built.models.length} 个模型 / ${built.modes.length} 个模式 · 签名 ${sigInfo.short}${reason ? ` · ${reason}` : ''}`);
+      return { ok: true, changed: true, reused: false, sig: sigInfo.short, freshness: catalogFreshness() };
+    } catch (e) {
+      const now = Date.now();
+      catalogState.lastCheckAt = now;
+      catalogState.lastError = String((e && e.message) || e).slice(0, 300);
+      catalogState.stale = true;
+      catalogState.refreshing = false;
+      persistCatalogState();
+      addEvent('info', `模型目录刷新失败，保留上次有效目录（stale）：${catalogState.lastError}`);
+      return { ok: false, changed: false, reused: false, error: catalogState.lastError, stale: true, freshness: catalogFreshness() };
+    }
+  })();
+  catalogState.refreshPromise = p;
+  p.finally(() => { if (catalogState.refreshPromise === p) catalogState.refreshPromise = null; });
+  return p;
+}
+
+// TTL-gated signature check; spawns a refresh only when the launcher IndexedDB signature changed.
+function autoCheckCatalog({ wait = false } = {}) {
+  if (!CATALOG_CFG.autoRefresh) return Promise.resolve(null);
+  const ttlMs = CATALOG_CFG.refreshTtlSec * 1000;
+  const now = Date.now();
+  if (catalogState.refreshPromise) return wait ? catalogState.refreshPromise : Promise.resolve(null);
+  if (catalogState.lastCheckAt && now - catalogState.lastCheckAt < ttlMs) return Promise.resolve(null);
+  catalogState.lastCheckAt = now;
+  const sigInfo = computeCatalogSourceSig();
+  if (!catalogState.stale && sigInfo.ok && sigInfo.sig === catalogState.sourceSig) return Promise.resolve({ ok: true, changed: false, reused: true, sigChecked: true, sig: sigInfo.short, freshness: catalogFreshness() });
+  const p = refreshCatalog({ reason: 'auto', forceReparse: false });
+  return wait ? p : Promise.resolve(null);
+}
+
+function readModelCatalog() {
+  const cat = catalogState.catalog || readBundledCatalog();
+  return { meta: { ...cat.meta, freshness: catalogFreshness() }, models: cat.models, modes: cat.modes };
+}
+
+function findCatalogModel(key) {
+  const raw = String(key || '').trim();
+  if (!raw) return null;
+  const cat = catalogState.catalog || readBundledCatalog();
+  return cat.models.find((m) => m.key === raw) || cat.modes.find((m) => m.key === raw) || null;
+}
+
+function buildDoubaoModelsSnapshot(modelSel) {
+  const cat = readModelCatalog();
+  const currentKey = modelSel && modelSel.available ? modelSel.key : null;
+  const current = currentKey ? (cat.models.find((m) => m.key === currentKey) || null) : null;
+  const currentMode = currentKey && !current ? (cat.modes.find((m) => m.key === currentKey) || null) : null;
+  return {
+    meta: cat.meta,
+    models: cat.models.map((m) => ({ ...m, isCurrent: m.key === currentKey })),
+    modes: cat.modes.map((m) => ({ ...m, isCurrent: m.key === currentKey })),
+    currentKey, current, currentMode, matched: !!(current || currentMode),
+    realSample: buildRealSampleSnapshot(modelSel),
+  };
+}
+
+const COMP_IDS = ['toolResult', 'toolCall', 'assistant', 'user', 'image', 'other'];
+const COMP_LABELS = {
+  toolResult: '工具结果', toolCall: '工具调用参数', assistant: '助手回复',
+  user: '用户输入', image: '图片 / 附件', other: '其他角色',
+};
+
+function emptyComposition() {
+  return {
+    tokens: { toolResult: 0, toolCall: 0, assistant: 0, user: 0, image: 0, other: 0 },
+    counts: { toolResult: 0, toolCall: 0, assistant: 0, user: 0, image: 0, other: 0 },
+    tools: {},
+    updatedAt: 0,
+    complete: true,
+  };
+}
+
+function accumulateComposition(ev) {
+  const comp = trajState.composition;
+  if (!comp) return;
+  const parts = ev.parts || {};
+  for (const id of COMP_IDS) {
+    const n = Number(parts[id]) || 0;
+    if (n > 0) comp.tokens[id] = (comp.tokens[id] || 0) + n;
+  }
+  if (ev.role === 'tool') comp.counts.toolResult += 1;
+  else if (ev.role === 'user') comp.counts.user += 1;
+  else if (ev.role !== 'assistant') comp.counts.other += 1;
+  if (parts.assistant > 0) comp.counts.assistant += 1;
+  if (ev.imageCount > 0) comp.counts.image += ev.imageCount;
+  const tcList = Array.isArray(ev.toolCalls) ? ev.toolCalls : [];
+  comp.counts.toolCall += tcList.length;
+  for (const tc of tcList) {
+    const name = String(tc.name || 'tool');
+    if (!comp.tools[name]) comp.tools[name] = { name, calls: 0, callTokens: 0, resultTokens: 0 };
+    comp.tools[name].calls += 1;
+    comp.tools[name].callTokens += Number(tc.tokens) || 0;
+    if (tc.id && trajState.callNames) {
+      trajState.callNames.set(String(tc.id), name);
+      if (trajState.callNames.size > 4000) {
+        const firstKey = trajState.callNames.keys().next().value;
+        if (firstKey !== undefined) trajState.callNames.delete(firstKey);
+      }
+    }
+  }
+  if (ev.role === 'tool') {
+    const name = (ev.toolCallId && trajState.callNames && trajState.callNames.get(String(ev.toolCallId))) || '其他工具';
+    if (!comp.tools[name]) comp.tools[name] = { name, calls: 0, callTokens: 0, resultTokens: 0 };
+    comp.tools[name].resultTokens += Number(parts.toolResult) || 0;
+  }
+  comp.updatedAt = ev.t || comp.updatedAt || Date.now();
+  pushContextEvent(ev);
+}
+
+function buildCompositionSnapshot(now = Date.now()) {
+  const comp = trajState.composition || emptyComposition();
+  const groups = COMP_IDS.map((id) => ({
+    id,
+    label: COMP_LABELS[id],
+    tokens: Number(comp.tokens[id]) || 0,
+    count: Number(comp.counts[id]) || 0,
+  })).filter((g) => g.tokens > 0);
+  const total = groups.reduce((a, g) => a + g.tokens, 0);
+  for (const g of groups) g.pct = total > 0 ? g.tokens / total : 0;
+  groups.sort((a, b) => b.tokens - a.tokens);
+  const top = groups[0] ? { id: groups[0].id, label: groups[0].label, tokens: groups[0].tokens, pct: groups[0].pct, count: groups[0].count } : null;
+  const tools = Object.values(comp.tools || {}).map((t) => {
+    const callTokens = Number(t.callTokens) || 0;
+    const resultTokens = Number(t.resultTokens) || 0;
+    const tokens = callTokens + resultTokens;
+    return { name: t.name, calls: Number(t.calls) || 0, callTokens, resultTokens, tokens, pct: total > 0 ? tokens / total : 0 };
+  }).filter((t) => t.tokens > 0).sort((a, b) => b.tokens - a.tokens);
+  return {
+    estimated: true,
+    available: !!trajState.trackedPath,
+    source: 'doubao-trajectory',
+    totalTokens: total,
+    lineCount: trajState.lineCount,
+    updatedAt: comp.updatedAt || trajState.primaryMtime || null,
+    complete: comp.complete !== false,
+    top,
+    groups,
+    tools: tools.slice(0, 16),
+    toolCount: tools.length,
+    note: '整会话可见内容累计（本地估算，CJK ×0.9 + 其他非 ASCII ×0.6 + ASCII ÷3.8 ≈ tokens；图片仅按链接字符估算），不是当前上下文窗口用量——当前窗口用量见首卡「当前上下文用量」。不代表服务端 usage 或计费口径。',
+    readAt: now,
+  };
+}
+
+async function buildHandoff() {
+  if (REPO && (!gitState.updatedAt || Date.now() - gitState.updatedAt > 4000)) { try { await sampleGit(); } catch {} }
+  const d = buildDoubaoSnapshot();
+  const cw = buildCacheWatchSnapshot();
+  const taskList = [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  const when = new Date().toLocaleString('zh-CN', { hour12: false });
+  const lines = [];
+  lines.push(`# 进度摘要 · ${when}`);
+  lines.push('');
+  lines.push(`- 项目：${REPO ? '已配置监测仓库（路径不输出）' : '未配置（可用 LOCAL_SESSION_MONITOR_REPO 或 config.json 的 repo 指定）'}`);
+  if (!REPO) {
+    lines.push('- Git：未配置监测仓库，未采集');
+  } else if (gitState.ok) {
+    const state = gitState.changeTotal ? `${gitState.changeTotal} 项改动` : '工作区干净';
+    lines.push(`- Git：${gitState.branch || '—'}${gitState.ahead ? ` ↑${gitState.ahead}` : ''}${gitState.behind ? ` ↓${gitState.behind}` : ''} · ${state} · ${gitState.commit?.short || '—'} ${gitState.commit?.subject || ''}`);
+    if (gitState.changes?.length) lines.push(`- 改动文件：${gitState.changes.slice(0, 12).map((c) => `${c.code.trim() || '?'} ${c.path}`).join('；')}`);
+  } else {
+    lines.push(`- Git：暂不可用（${gitState.error || '未采集'}）`);
+  }
+  const totals = d.totals || {};
+  const modelTxt = d.model?.available ? `${d.model.label}（${d.model.key} · 豆包本地模型选择实读）` : '未读到豆包本地模型选择';
+  lines.push(`- 豆包模型：${modelTxt}`);
+  const ef = d.effort || {};
+  if (ef.available) {
+    const sentTxt = ef.lastSent?.sentAt ? ` · 最近发送 ${new Date(ef.lastSent.sentAt).toLocaleTimeString('zh-CN', { hour12: false })}` : '';
+    lines.push(`- 思考强度：${ef.label}（level ${ef.level} / 默认 ${ef.defaultName || '—'}${ef.isMax ? ' · 已到最高档' : ''}${sentTxt}）${ef.stale ? ' · 当前模型与最近发送模型不一致，待下次发送确认' : ''}`);
+  } else {
+    lines.push(`- 思考强度：未读到最近发送记录（菜单默认 ${ef.defaultName || '—'}，不代表当前选择）`);
+  }
+  const ctx = d.context || {};
+  if (ctx.available) {
+    const ctxStateTxt = { ok: '余量充足', warn: '接近 70% 提醒阈值', high: '高位（≥85%）', over: '估算超窗（单轮可见内容估算已超过窗口，不再按 100% 展示）', 'unknown-window': '未命中目录模型，窗口未知' }[ctx.state] || ctx.state;
+    const ctxUsed = ctx.windowTokens
+      ? (ctx.overWindow
+        ? `≈ ≥${Math.round(ctx.windowTokens / 100) / 10}K/${Math.round(ctx.windowTokens / 1000)}K · 估算超窗（原始 ~${Math.round(ctx.rawUsedTokens)} tok，约 ${(ctx.rawPct * 100).toFixed(1)}% 窗口）`
+        : `${Math.round(ctx.usedTokens / 100) / 10}K/${Math.round(ctx.windowTokens / 1000)}K${ctx.pct != null ? ` · ${(ctx.pct * 100).toFixed(1)}%` : ''}`)
+      : `~${ctx.usedTokens} tok · 窗口未知`;
+    const ctxResetTxt = ctx.boundaryResets ? ` · 边界重置 ${ctx.boundaryResets} 次（本地重建口径，非豆包真实压缩/截断）` : '';
+    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话累计 ~${ctx.totalTokens} tok（非窗口） · 豆包「上下文用量」真值：本地未缓存`);
+  }
+  const usage = d.usage || {};
+  if (usage.available) {
+    const uc = usage.current || {};
+    const latestFree = uc.latest && uc.latestCharged && uc.latest.messageId !== uc.latestCharged.messageId && uc.latest.recv >= uc.latestCharged.recv ? uc.latest : null;
+    const head = uc.latestCharged || uc.latest;
+    if (head) lines.push(`- 本轮真实消耗（前端日志 commerce_usage_data_v1 实读，${uc.latestCharged ? '最近计费轮' : '最近一轮'}）：${head.free ? '免费/减免 0 点' : `${head.total ?? '—'} 点`}（${head.primaryTypeLabel}${head.updates > 1 ? ` · ${head.updates} 次更新合并` : ''}${head.modelNames?.length ? ` · ${head.modelNames.join('/')}` : ''}）`);
+    else lines.push('- 本轮真实消耗：当前会话暂无额度事件（新会话或日志尚未落盘）');
+    if (latestFree) lines.push(`- 其后最新一条消息为${latestFree.free ? '免费/减免 0 点' : `${latestFree.total ?? '未知'} 点`}（${latestFree.primaryTypeLabel}${latestFree.fullText ? ` · ${latestFree.fullText}` : ''}${latestFree.modelNames?.length ? ` · ${latestFree.modelNames.join('/')}` : ''}${latestFree.recv ? ` · ${new Date(latestFree.recv).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}）`);
+    const split = (uc.types || []).map((t) => `${t.label} ${t.amount} 点`).join(' / ');
+    lines.push(`- 本会话累计真实消耗（按消息去重）：${uc.total ?? 0} 点 · ${uc.messageCount} 条消息（计费 ${uc.chargedCount} / 免费或减免 ${uc.freeCount}）${split ? ` · 拆分：${split}` : ''}`);
+    if (usage.latest) lines.push(`- 全日志最近一轮：${usage.latest.free ? '免费/减免' : `${usage.latest.total ?? '—'} 点`}（${usage.latest.primaryTypeLabel}${usage.latest.fullText ? ` · ${usage.latest.fullText}` : ''}${usage.latest.outsideCurrent ? ' · 非当前会话' : ''}）`);
+    lines.push(`- 真实余额：${usage.balance?.label || '本地未缓存'}（日志不含余额字段，请以豆包「额度管理」为准）`);
+  } else {
+    lines.push('- 额度消耗（日志实读）：尚未在前端日志中读到 commerce_usage_data_v1 事件；真实余额本地未缓存');
+  }
+  const rs = d.realSample || {};
+  if (rs.available && rs.modelKey) {
+    lines.push(`- 真实模型采样（前端日志 before_message_sending 实读）：${rs.modelName || '—'} · 键 ${rs.modelKey}${rs.mismatch ? ` · ⚠ 菜单标称「${rs.declaredVersion} 更新」与实际采样键日期 ${rs.keyVersion} 不一致` : ''}`);
+  }
+  const quota = d.quota || {};
+  if (quota.priceMultiplier != null || quota.weightedEst != null) {
+    lines.push(`- 额度本地估算（辅助，非账单）：模型倍率 ${quota.priceMultiplier != null ? quota.priceMultiplier + 'x' : '—'} × 整会话可见内容 ~${quota.tokensEst ?? '—'} tok ≈ ${quota.weightedEst ?? '—'} 标准单位`);
+  }
+  const comp = d.composition || {};
+  if (comp.top) lines.push(`- 上下文构成（整会话可见内容累计估算，非当前窗口）：${comp.top.label}占比最高 ${Math.round(comp.top.pct * 100)}% · 整会话累计 ~${comp.totalTokens} tok`);
+  const catalog = buildDoubaoModelsSnapshot(d.model);
+  const fr = catalog.meta.freshness || {};
+  lines.push(`- 豆包模型目录：${catalog.meta.modelCount} 个模型 / ${catalog.meta.modeCount} 个对话模式 · 来源 ${fr.sourceLabel || catalog.meta.sourceLabel || '—'} · ${fr.stale ? 'stale（刷新失败，保留上次有效目录）' : '有效'} · 最近刷新 ${fr.refreshedAt ? new Date(fr.refreshedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'} · 签名 ${fr.sourceSig || '—'}`);
+  lines.push(`- 豆包会话：${d.statusText || '—'} · 估算累计 ${totals.assistantSteps || 0} 步 / ~${totals.tokensEst || 0} tok · 最近步 ${d.lastStep?.tps ?? '—'} tok/s · TTFT ${d.lastTTFT ?? '—'} ms`);
+  lines.push(`- 热缓存（本地估算，参考 TTL 可调、非服务端 TTL）：${cw.label}${cw.remainingSec != null ? ` · 参考余量约 ${Math.round(cw.remainingSec)}s / ${cw.ttlSec}s` : ''} · 自动保温 ${cw.autoKeepWarm ? (cw.configured ? '已开启' : '已开启但未配置命令') : '关闭'}`);
+  if (taskList.length) {
+    lines.push(`- 推送任务：${taskList.map((t) => `${t.task} ${t.progress ?? 0}% ${t.status}${t.stage ? `（${t.stage}）` : ''}`).join('；')}`);
+  } else {
+    lines.push('- 推送任务：无');
+  }
+  const procs = procState.items || [];
+  const procsFresh = procState.updatedAt && Date.now() - procState.updatedAt < 15000;
+  lines.push(`- 活动构建进程：${procsFresh ? (procs.length ? procs.map((p) => `${p.label || p.kind}:${p.short || p.name}`).slice(0, 6).join('；') : '无') : '未展开工程面板（按需采集）'}`);
+  const recent = feed.slice(0, 8);
+  if (recent.length) {
+    lines.push('', '## 最近动态');
+    for (const e of recent) lines.push(`- ${new Date(e.t).toLocaleTimeString('zh-CN', { hour12: false })} · ${e.text}`);
+  }
+  lines.push('', '> 由 Local Session Monitor 一键整理；可直接粘贴到新会话作为继续工作的上下文。');
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------- on-demand sampling (zero timers when category closed)
+let sysEnsurePromise = null;
+async function ensureSystemSample() {
+  const now = Date.now();
+  if (now - (sysState.updatedAt || 0) < 700) return;
+  if (sysEnsurePromise) return sysEnsurePromise;
+  sysEnsurePromise = (async () => {
+    try {
+      if (!sysState.updatedAt) { sampleSystem(); await new Promise((r) => setTimeout(r, 120)); }
+      sampleSystem();
+      await sampleGpu();
+    } finally { sysEnsurePromise = null; }
+  })();
+  return sysEnsurePromise;
+}
+
+let projectEnsurePromise = null;
+async function ensureProjectSample() {
+  const now = Date.now();
+  if (gitState.updatedAt && procState.updatedAt && now - Math.min(gitState.updatedAt, procState.updatedAt) < 1000) return;
+  if (projectEnsurePromise) return projectEnsurePromise;
+  projectEnsurePromise = (async () => {
+    try { await Promise.all([sampleGit(), sampleProcesses()]); }
+    finally { projectEnsurePromise = null; }
+  })();
+  return projectEnsurePromise;
+}
+
+// ---------------------------------------------------------------- cache watch (continuous, in-memory)
+const CACHE_CONFIG_PATH = path.join(STATE_DIR, 'cache-watch.json');
+const CACHE_STATE_PATH = path.join(STATE_DIR, 'cache-watch-state.json');
+const CACHE_DEFAULTS = { enabled: true, ttlSec: 180, warnBeforeSec: 45, autoKeepWarm: false, cooldownSec: 60, maxPerSession: 3, command: '', commandTimeoutSec: 15 };
+function sanitizeCacheCfg(src) {
+  const o = { ...CACHE_DEFAULTS, ...(src && typeof src === 'object' ? src : {}) };
+  o.enabled = o.enabled !== false;
+  o.autoKeepWarm = o.autoKeepWarm === true;
+  o.ttlSec = clamp(Math.round(Number(o.ttlSec) || 180), 15, 3600);
+  o.warnBeforeSec = clamp(Math.round(Number(o.warnBeforeSec) || 45), 5, o.ttlSec);
+  o.cooldownSec = clamp(Math.round(Number(o.cooldownSec) || 60), 5, 3600);
+  o.maxPerSession = clamp(Math.round(Number(o.maxPerSession) || 0), 0, 50);
+  o.commandTimeoutSec = clamp(Math.round(Number(o.commandTimeoutSec) || 15), 3, 120);
+  o.command = typeof o.command === 'string' ? o.command.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 2000) : '';
+  return o;
+}
+let cacheWatchCfg = sanitizeCacheCfg(fileConfig.cacheWatch || {});
+try { cacheWatchCfg = sanitizeCacheCfg({ ...cacheWatchCfg, ...JSON.parse(fs.readFileSync(CACHE_CONFIG_PATH, 'utf8')) }); } catch {}
+const cacheWatchState = {
+  lastModelEventT: null, lastSeenUserT: null, lastModelAt: null,
+  warmCount: 0, lastWarmAt: 0, lastWarmResult: null, warming: false, lastWarnLogAt: 0,
+};
+try {
+  const saved = JSON.parse(fs.readFileSync(CACHE_STATE_PATH, 'utf8'));
+  if (saved && typeof saved === 'object') {
+    for (const k of ['lastModelEventT', 'lastSeenUserT', 'lastModelAt', 'warmCount', 'lastWarmAt', 'lastWarmResult']) {
+      if (saved[k] !== undefined) cacheWatchState[k] = saved[k];
+    }
+  }
+} catch {}
+function persistCacheWatchConfig() {
+  try { fs.writeFileSync(CACHE_CONFIG_PATH, JSON.stringify(cacheWatchCfg, null, 2), 'utf8'); } catch {}
+}
+function persistCacheWatchState() {
+  try {
+    fs.writeFileSync(CACHE_STATE_PATH, JSON.stringify({
+      lastModelEventT: cacheWatchState.lastModelEventT, lastSeenUserT: cacheWatchState.lastSeenUserT,
+      lastModelAt: cacheWatchState.lastModelAt, warmCount: cacheWatchState.warmCount,
+      lastWarmAt: cacheWatchState.lastWarmAt, lastWarmResult: cacheWatchState.lastWarmResult,
+    }), 'utf8');
+  } catch {}
+}
+
+function computeCacheInfo(now = Date.now(), phaseOverride) {
+  const ev = trajState.lastEvent;
+  const ttl = cacheWatchCfg.ttlSec;
+  const warn = cacheWatchCfg.warnBeforeSec;
+  // Phase is derived directly from trajState: never rebuild the full Doubao snapshot from a cache tick.
+  const phase = phaseOverride || derivePhaseInfo(now).phase;
+  let state = 'unknown', label = '未知', ageSec = null, remainingSec = null, anchorAt = null, anchorSource = 'none';
+  if (phase === 'generating' || phase === 'tool' || phase === 'waiting_first') {
+    state = 'active';
+    label = phase === 'tool' ? '工具执行中' : (phase === 'waiting_first' ? '等待首字' : '模型活跃中');
+    anchorAt = (ev && ev.t) || now;
+    ageSec = 0; remainingSec = ttl; anchorSource = 'in-flight';
+  } else {
+    anchorAt = cacheWatchState.lastModelAt || (ev && ev.role === 'assistant' ? ev.t : null) || (ev && ev.t) || trajState.primaryMtime || cacheWatchState.lastSeenUserT || null;
+    anchorSource = cacheWatchState.lastModelAt ? 'assistantEvent' : (ev ? 'lastEvent' : (trajState.primaryMtime ? 'fileMtime' : 'none'));
+    if (anchorAt) {
+      ageSec = Math.max(0, (now - anchorAt) / 1000);
+      remainingSec = Math.max(0, ttl - ageSec);
+      // Fuzzy wording: the reference TTL is an editable local assumption, not a server guarantee.
+      if (remainingSec <= 0) { state = 'cold'; label = '可能已冷'; }
+      else if (remainingSec <= warn) { state = 'cooling'; label = '可能将冷'; }
+      else if (ageSec <= ttl * 0.4) { state = 'hot'; label = '热'; }
+      else { state = 'warm'; label = '温'; }
+    }
+  }
+  const pct = remainingSec != null && ttl > 0 ? clamp(remainingSec / ttl, 0, 1) : null;
+  return {
+    state, label,
+    ageSec: ageSec == null ? null : round1(ageSec),
+    remainingSec: remainingSec == null ? null : round1(remainingSec),
+    ttlSec: ttl, warnBeforeSec: warn, ttlSource: 'config-experience',
+    pct: pct == null ? null : round2(pct),
+    anchorAt, anchorSource, activePhase: phase,
+  };
+}
+
+function runWarmCommand(info) {
+  return new Promise((resolve) => {
+    cacheWatchState.warming = true;
+    cacheWatchState.warmCount += 1;
+    cacheWatchState.lastWarmAt = Date.now();
+    const n = cacheWatchState.warmCount;
+    const cmd = String(cacheWatchCfg.command)
+      .replaceAll('{project}', REPO)
+      .replaceAll('{remaining}', String(Math.round(info.remainingSec ?? 0)));
+    addEvent('cache', `自动保温触发（${n}/${cacheWatchCfg.maxPerSession}）· 参考状态「${info.label}」· 参考余量约 ${Math.round(info.remainingSec ?? 0)}s（估算）`);
+    exec(cmd, { shell: true, timeout: cacheWatchCfg.commandTimeoutSec * 1000, windowsHide: true, maxBuffer: 256 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+      const ok = !err;
+      const detail = String(ok ? (stdout || 'ok') : (stderr || err.message || 'failed')).trim().slice(0, 180);
+      cacheWatchState.warming = false;
+      cacheWatchState.lastWarmResult = { ok, at: Date.now(), message: detail, attempt: n };
+      addEvent('cache', ok ? `自动保温完成（${n}/${cacheWatchCfg.maxPerSession}）` : `自动保温失败：${detail}`);
+      persistCacheWatchState();
+      resolve();
+    });
+  });
+}
+
+function cacheWatchTick() {
+  const now = Date.now();
+  const ev = trajState.lastEvent;
+  if (ev) {
+    if (ev.role === 'user' && ev.t !== cacheWatchState.lastSeenUserT) {
+      cacheWatchState.lastSeenUserT = ev.t;
+      cacheWatchState.warmCount = 0;
+      cacheWatchState.lastWarnLogAt = 0;
+    }
+    if (ev.role === 'assistant' && ev.t !== cacheWatchState.lastModelEventT) {
+      cacheWatchState.lastModelEventT = ev.t;
+      cacheWatchState.lastModelAt = ev.t;
+    }
+  }
+  if (!cacheWatchCfg.enabled || !cacheWatchCfg.autoKeepWarm || cacheWatchState.warming || !trajState.trackedPath) return;
+  const info = computeCacheInfo(now);
+  if (info.state !== 'cooling' && info.state !== 'cold') return;
+  if (!cacheWatchCfg.command) {
+    if (now - cacheWatchState.lastWarnLogAt > 60000) {
+      cacheWatchState.lastWarnLogAt = now;
+      addEvent('cache', '缓存参考状态进入「可能将冷/可能已冷」：已开启自动保温，但未配置保温命令');
+    }
+    return;
+  }
+  if (cacheWatchState.warmCount >= cacheWatchCfg.maxPerSession) {
+    if (now - cacheWatchState.lastWarnLogAt > 60000) {
+      cacheWatchState.lastWarnLogAt = now;
+      addEvent('cache', `缓存参考状态进入「可能将冷/可能已冷」：本会话自动保温已达上限 ${cacheWatchCfg.maxPerSession} 次`);
+    }
+    return;
+  }
+  if (now - cacheWatchState.lastWarmAt < cacheWatchCfg.cooldownSec * 1000) return;
+  runWarmCommand(info).catch(() => { cacheWatchState.warming = false; });
+}
+
+function buildCacheWatchSnapshot(now = Date.now(), phaseOverride) {
+  const info = computeCacheInfo(now, phaseOverride);
+  const ev = trajState.lastEvent;
+  return {
+    ...info,
+    estimated: true,
+    enabled: cacheWatchCfg.enabled,
+    autoKeepWarm: cacheWatchCfg.autoKeepWarm,
+    configured: !!cacheWatchCfg.command,
+    cooldownSec: cacheWatchCfg.cooldownSec,
+    maxPerSession: cacheWatchCfg.maxPerSession,
+    warmCount: cacheWatchState.warmCount,
+    lastWarmAt: cacheWatchState.lastWarmAt || null,
+    lastWarmResult: cacheWatchState.lastWarmResult || null,
+    warming: cacheWatchState.warming,
+    command: cacheWatchCfg.command,
+    lastActivityAt: ev?.t || null,
+    note: '本地估算：参考 TTL 为本地可调经验值（非豆包服务端 TTL），热度按最近一次模型活动时间与参考热窗模糊推算（热/温/可能将冷/可能已冷），真实提示缓存时长可能随模型、负载与后端策略变化，仅作提前预警参考；自动保温在“可能将冷/可能已冷”时调用 cacheWatch.command（支持 {project} / {remaining} 占位符，{remaining} 为按参考 TTL 推算的秒数），新用户消息会重置次数',
+  };
+}
+
+// ---------------------------------------------------------------- snapshot
+function parseModuleSet(u) {
+  const raw = u.searchParams.get('modules');
+  if (!raw) return new Set();
+  return new Set(raw.split(',').map((s) => s.trim()).filter(Boolean));
+}
+
+async function getSnapshot(moduleSet = new Set()) {
+  pruneTasks();
+  const cfgObj = typeof fileConfig === 'object' ? fileConfig : {};
+  const wantAnd = (name) => moduleSet.has(name) || moduleSet.has('all');
+  // Catalog freshness: TTL-gated signature check. Models requests wait for a refresh; base snapshots never block.
+  if (wantAnd('models')) await autoCheckCatalog({ wait: true }).catch(() => null);
+  else autoCheckCatalog({ wait: false }).catch(() => null);
+  // Scan the frontend-log tail once per request; usage/real-sample/effort rebuilds reuse the same result.
+  logScanDedupe = false;
+  scanFrontendLogs();
+  logScanDedupe = true;
+  let doubao;
+  try { doubao = buildDoubaoSnapshot(); } finally { logScanDedupe = false; }
+  const snap = {
+    ts: Date.now(),
+    server: {
+      port: PORT, repoConfigured: !!REPO, pid: process.pid, version: VERSION,
+      startedAt: SERVER_STARTED_AT, uptimeSec: Math.round(process.uptime()),
+      config: { pollMs: Number(cfgObj.pollMs || 1000), historyPoints: HISTORY_POINTS },
+      categories: CATEGORIES, optionalModules: OPTIONAL_MODULES,
+    },
+    tasks: [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt),
+    doubao,
+    cacheWatch: buildCacheWatchSnapshot(),
+    events: feed.slice(0, 30),
+  };
+  if (wantAnd('models')) snap.models = buildDoubaoModelsSnapshot(doubao.model);
+  const pending = [];
+  const wantSystem = wantAnd('system');
+  const wantProject = wantAnd('project');
+  if (wantSystem) pending.push(ensureSystemSample().then(() => {
+    snap.system = {
+      cpuPct: round1(sysState.cpuPct), cpuHist: sysState.cpuHist.slice(-HISTORY_POINTS),
+      cores: sysState.cores, cpuModel: sysState.cpuModel,
+      memTotalGB: round1(sysState.memTotal / 1e9), memUsedGB: round1(sysState.memUsed / 1e9),
+      memPct: sysState.memPct, uptimeSec: Math.round(os.uptime()), host: os.hostname(),
+      platform: `${os.type()} ${os.release()}`, disks: sysState.disks, updatedAt: sysState.updatedAt,
+    };
+    snap.gpu = gpuState;
+  }));
+  if (wantProject) pending.push(ensureProjectSample().then(() => {
+    snap.git = gitState;
+    snap.processes = { items: procState.items, updatedAt: procState.updatedAt, error: procState.error };
+  }));
+  if (pending.length) await Promise.all(pending);
+  return snap;
+}
+
+// ---------------------------------------------------------------- HTTP
+const indexHtmlPath = path.join(__dirname, 'index.html');
+// JSON API payloads are ~16 KB and polled repeatedly by every open tab: gzip shrinks them ~4x.
+// Only bodies >= 1 KB are compressed and only when the client accepts gzip.
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+};
+function sendEncoded(req, res, code, contentType, body) {
+  const ae = String((req && req.headers && req.headers['accept-encoding']) || '');
+  const headers = { ...SECURITY_HEADERS, 'Content-Type': contentType, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding' };
+  let out = body;
+  if (body.length >= 1024 && /\bgzip\b/i.test(ae)) {
+    try { out = zlib.gzipSync(body, { level: 4 }); headers['Content-Encoding'] = 'gzip'; } catch {}
+  }
+  headers['Content-Length'] = out.length;
+  res.writeHead(code, headers);
+  res.end(out);
+}
+function sendJson(res, code, obj) {
+  sendEncoded(res.req, res, code, 'application/json; charset=utf-8', Buffer.from(JSON.stringify(obj), 'utf8'));
+}
+const MAX_BODY_BYTES = 64 * 1024;
+function httpError(statusCode, message) { return Object.assign(new Error(message), { statusCode }); }
+function readBody(req, limit = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const cl = Number(req.headers['content-length'] || 0);
+    if (Number.isFinite(cl) && cl > limit) { try { req.resume(); } catch {} reject(httpError(413, `payload too large (limit ${Math.round(limit / 1024)}KB)`)); return; }
+    const chunks = [];
+    let total = 0, done = false;
+    const fail = (code, msg) => { if (done) return; done = true; try { req.resume(); } catch {} reject(httpError(code, msg)); };
+    req.on('data', (c) => {
+      if (done) return;
+      total += c.length;
+      if (total > limit) { fail(413, `payload too large (limit ${Math.round(limit / 1024)}KB)`); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => { if (done) return; done = true; resolve(Buffer.concat(chunks).toString('utf8')); });
+    req.on('error', (e) => { if (done) return; done = true; reject(e); });
+  });
+}
+async function readJsonObjectBody(req) {
+  const ct = String(req.headers['content-type'] || '');
+  if (!/^application\/json\s*(;|$)/i.test(ct.trim())) throw httpError(415, 'Content-Type must be application/json');
+  const raw = await readBody(req);
+  if (!raw.trim()) throw httpError(400, 'empty JSON body');
+  let payload;
+  try { payload = JSON.parse(raw); } catch { throw httpError(400, 'invalid JSON'); }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw httpError(400, 'JSON body must be an object');
+  return payload;
+}
+function isAllowedHostHeader(h) {
+  const v = String(h || '').trim().toLowerCase();
+  return v === `127.0.0.1:${PORT}` || v === `localhost:${PORT}`;
+}
+function isSameLocalOrigin(urlValue) {
+  try {
+    const o = new URL(urlValue);
+    return o.protocol === 'http:' && (o.hostname === '127.0.0.1' || o.hostname === 'localhost') && Number(o.port || 80) === Number(PORT);
+  } catch { return false; }
+}
+// Local-only write gate: loopback Host required (DNS-rebinding defense), any Origin/Referer must be
+// same-origin, cross-site fetch metadata rejected, and every write API needs a custom header that a
+// cross-site browser request cannot send without a CORS preflight (preflights are refused here).
+function requestAllowed(req) {
+  if (!isAllowedHostHeader(req.headers.host)) return 'forbidden host';
+  const origin = req.headers.origin;
+  if (origin && !isSameLocalOrigin(origin)) return 'forbidden origin';
+  const referer = req.headers.referer;
+  if (referer && !isSameLocalOrigin(referer)) return 'forbidden referer';
+  const sfs = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') return 'forbidden cross-site request';
+  return null;
+}
+function isWriteRequest(req) {
+  return req.method !== 'GET' && req.method !== 'HEAD';
+}
+function writeGate(req) {
+  if (!isWriteRequest(req)) return null;
+  if (req.method === 'OPTIONS') return { status: 405, error: 'method not allowed' };
+  if (req.headers['x-local-session-monitor'] !== '1') return { status: 403, error: 'missing X-Local-Session-Monitor header' };
+  const ct = String(req.headers['content-type'] || '');
+  if (!/^application\/json\s*(;|$)/i.test(ct.trim())) return { status: 415, error: 'Content-Type must be application/json' };
+  return null;
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const denied = requestAllowed(req);
+    if (denied) { sendJson(res, 403, { ok: false, error: denied }); return; }
+    const gate = writeGate(req);
+    if (gate) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+    const u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+    if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
+      let html = '';
+      try { html = fs.readFileSync(indexHtmlPath); } catch {
+        sendJson(res, 500, { ok: false, error: 'index.html missing' });
+        return;
+      }
+      sendEncoded(req, res, 200, 'text/html; charset=utf-8', html);
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/health') {
+      const mem = process.memoryUsage();
+      sendJson(res, 200, {
+        ok: true, service: 'local-session-monitor', version: VERSION, pid: process.pid, uptimeSec: Math.round(process.uptime()), port: PORT,
+        rssMB: Math.round(mem.rss / 1048576), heapUsedMB: Math.round(mem.heapUsed / 1048576), gzip: true,
+      });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/modules') {
+      sendJson(res, 200, { ok: true, version: VERSION, categories: CATEGORIES, optionalModules: OPTIONAL_MODULES });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/snapshot') {
+      sendJson(res, 200, await getSnapshot(parseModuleSet(u)));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/handoff') {
+      const markdown = await buildHandoff();
+      if (u.searchParams.get('format') === 'text') {
+        sendEncoded(req, res, 200, 'text/markdown; charset=utf-8', Buffer.from(markdown, 'utf8'));
+      } else {
+        sendJson(res, 200, { ok: true, generatedAt: Date.now(), markdown });
+      }
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/catalog/refresh') {
+      const payload = await readJsonObjectBody(req);
+      const force = payload.force === true || u.searchParams.get('force') === '1';
+      const sigInfo = computeCatalogSourceSig();
+      let out;
+      if (!force && !catalogState.stale && catalogState.sourceKind !== 'bundled' && sigInfo.ok && sigInfo.sig === catalogState.sourceSig) {
+        // Signature unchanged: reuse the current catalog without re-reading the menu.
+        catalogState.lastCheckAt = Date.now();
+        out = { ok: true, changed: false, reused: true, sig: sigInfo.short, freshness: catalogFreshness() };
+      } else {
+        out = await refreshCatalog({ reason: 'manual', forceReparse: force });
+      }
+      const doubao = buildDoubaoSnapshot();
+      sendJson(res, 200, { ...out, models: buildDoubaoModelsSnapshot(doubao.model), doubao });
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/cache/config') {
+      const payload = await readJsonObjectBody(req);
+      cacheWatchCfg = sanitizeCacheCfg({ ...cacheWatchCfg, ...payload });
+      persistCacheWatchConfig();
+      addEvent('cache', `热缓存守卫配置更新 · 自动保温 ${cacheWatchCfg.autoKeepWarm ? '开启' : '关闭'}`);
+      sendJson(res, 200, { ok: true, cacheWatch: buildCacheWatchSnapshot() });
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/push') {
+      const payload = await readJsonObjectBody(req);
+      sendJson(res, 200, handlePush(payload));
+      return;
+    }
+    if (req.method === 'OPTIONS') {
+      sendJson(res, 405, { ok: false, error: 'method not allowed' });
+      return;
+    }
+    sendJson(res, 404, { ok: false, error: 'not found' });
+  } catch (e) {
+    const code = Number(e && e.statusCode) || 500;
+    try { sendJson(res, code, { ok: false, error: String(e.message || e) }); } catch {}
+  }
+});
+
+function startPolling(fn, ms) {
+  const tick = () => { Promise.resolve().then(fn).catch((e) => console.error('[poll]', e?.message || e)); };
+  tick();
+  setInterval(tick, ms);
+}
+
+// ---------------------------------------------------------------- boot
+loadPersistedState();
+addEvent('system', `看板已启动 · v${VERSION} · http://127.0.0.1:${PORT}`);
+
+startPolling(pollTraj, 500);
+startPolling(cacheWatchTick, 1000);
+setTimeout(() => { autoCheckCatalog({ wait: false }).catch(() => null); }, 150);
+setInterval(() => { autoCheckCatalog({ wait: false }).catch(() => null); }, 5000);
+setInterval(() => { try { persistState(); persistCacheWatchState(); } catch {} }, 15000);
+setInterval(pruneTasks, 30000);
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[monitor] port ${PORT} already in use`);
+    process.exit(2);
+  }
+  console.error('[monitor] server error:', err);
+});
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`[monitor] pid=${process.pid} listening http://127.0.0.1:${PORT} version=${VERSION}`);
+});
+process.on('SIGINT', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));

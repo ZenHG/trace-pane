@@ -1,0 +1,26 @@
+# Runtime data (never commit / never ship in a release package)
+state/
+logs/
+run/
+
+# Dependencies / caches
+node_modules/
+.npm/
+
+# Local overrides and machine-specific config
+config.local.json
+*.local
+
+# Test / debug output
+*.log
+*.tmp
+*.bak
+*.zip
+screenshots/
+dist/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

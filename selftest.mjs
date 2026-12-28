@@ -1,0 +1,1383 @@
+#!/usr/bin/env node
+/**
+ * Local Session Monitor self-test (V0.1).
+ * Run: node selftest.mjs
+ * Read-only against the live local service + isolated temp servers (fixture + real IndexedDB copy) for write/refresh/context checks.
+ * Paths are auto-detected (Chromium / Doubao profile); override with CHROME_PATH / DOUBAO_PROFILE_DIR / DOUBAO_LOCAL_STORAGE_DIR / DOUBAO_LAUNCHER_IDB_DIR.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BASE = process.env.LOCAL_SESSION_MONITOR_URL || 'http://127.0.0.1:47831';
+function detectChrome() {
+  if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
+  const pw = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
+  try {
+    const dirs = fs.readdirSync(pw).filter((n) => /^chromium_headless_shell-/i.test(n)).sort().reverse();
+    for (const d of dirs) {
+      for (const rel of [
+        path.join('chrome-headless-shell-win64', 'chrome-headless-shell.exe'),
+        path.join('chrome-headless-shell-win64', 'headless_shell.exe'),
+        path.join('chrome-win', 'headless_shell.exe'),
+      ]) {
+        const p = path.join(pw, d, rel);
+        if (fs.existsSync(p)) return p;
+      }
+    }
+  } catch {}
+  for (const p of [
+    process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome',
+  ]) { if (p && fs.existsSync(p)) return p; }
+  return '';
+}
+function detectProfileDir() {
+  if (process.env.DOUBAO_PROFILE_DIR) return path.resolve(process.env.DOUBAO_PROFILE_DIR);
+  const hosted = path.resolve(__dirname, '..', '..', '..', '..');
+  if (fs.existsSync(path.join(hosted, 'Local Storage')) || fs.existsSync(path.join(hosted, 'IndexedDB'))) return hosted;
+  const userData = process.env.DOUBAO_USER_DATA_DIR || path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data');
+  let best = '', bestMtime = -1;
+  try {
+    for (const name of fs.readdirSync(userData)) {
+      if (!/^Profile( |$)/i.test(name) && name !== 'Default') continue;
+      const dir = path.join(userData, name);
+      let mt = -1;
+      try { mt = fs.statSync(path.join(dir, 'Local Storage', 'leveldb')).mtimeMs; } catch {}
+      if (mt < 0) { try { mt = fs.statSync(path.join(dir, 'IndexedDB')).mtimeMs; } catch {} }
+      if (mt > bestMtime) { bestMtime = mt; best = dir; }
+    }
+  } catch {}
+  return best;
+}
+const PROFILE_DIR = detectProfileDir();
+const LS_SRC = process.env.DOUBAO_LOCAL_STORAGE_DIR || (PROFILE_DIR ? path.join(PROFILE_DIR, 'Local Storage', 'leveldb') : '');
+const CHROME = detectChrome();
+const IDB_SRC = process.env.DOUBAO_LAUNCHER_IDB_DIR || (PROFILE_DIR ? path.join(PROFILE_DIR, 'IndexedDB', 'chrome_doubao-launcher_0.indexeddb.leveldb') : '');
+const POST_HEADERS = { 'Content-Type': 'application/json', 'X-Local-Session-Monitor': '1' };
+// Scrub guard: patterns for non-Doubao traces that must never appear in shipped files.
+// The pattern source is base64-encoded at rest so this guard itself does not reintroduce those names.
+const SCRUB_RE = new RegExp(Buffer.from('XGIoPzphbnRpZ3Jhdml0eXxhbnRpW1xzXy1dP2dyYXZpdHl8YWd5Wy1fXT9kYXJ0fGFneXxnZW1pbml8Y2xhdWRlfG9wZW5haXxvcGVuW1xzXy1dP2FpfGNoYXRncHR8Z3B0fGFudGhyb3BpY3xjb3BpbG90fGNvZGV4fHdpbmRzdXJmKVxifOWklumDqOWPguiAg3zlpJbpg6jkvJror5185aSW6YOo5qih5Z6LfOWPguiAg+aPkuS7tnzlpJbpg6jmj5Lku7Y=', 'base64').toString('utf8'), 'i');
+const OLD_APP_RE = SCRUB_RE;
+// Privacy guard (base64 at rest): local username / profile dir name / private workspace name must not ship in source or docs.
+const PRIVACY_RE = new RegExp(Buffer.from('QWRtaW5pc3RyYXRvcnxQcm9maWxlIDR8bmV4dF9nYW1lX3NlZWQ=', 'base64').toString('utf8'), 'i');
+
+let passed = 0;
+const failures = [];
+function check(name, cond, detail = '') {
+  if (cond) { passed += 1; console.log(`PASS  ${name}${detail ? ' — ' + detail : ''}`); }
+  else { failures.push(name); console.log(`FAIL  ${name}${detail ? ' — ' + detail : ''}`); }
+}
+function section(title) { console.log(`\n== ${title} ==`); }
+async function fetchJson(url, opts = {}) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(12000), ...opts });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const postJson = (url, body, extra = {}) => fetchJson(url, { method: 'POST', headers: { ...POST_HEADERS, ...(extra.headers || {}) }, body: JSON.stringify(body || {}) });
+// Raw HTTP GET: used to measure wire bytes and response headers (Node fetch transparently decompresses).
+function rawReq(method, url, headers = {}, body = '') {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.setTimeout(12000, () => req.destroy(new Error('timeout')));
+    req.end(body);
+  });
+}
+function rawGet(url, headers = {}) { return rawReq('GET', url, headers); }
+function tokStr(n) { const v = Number(n) || 0; if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2) + 'M'; if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + 'K'; return String(Math.round(v)); }
+function pct1(f) { return (f * 100).toFixed(1) + '%'; }
+const near = (a, b, eps = 0.011) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= eps;
+
+function scanRealDoubaoModel() {
+  const dir = LS_SRC;
+  let files = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => /\.(ldb|log)$/i.test(f)).map((f) => {
+      const p = path.join(dir, f); let st; try { st = fs.statSync(p); } catch { return null; }
+      return { f, p, mtimeMs: st.mtimeMs };
+    }).filter(Boolean).sort((a, b) => a.mtimeMs - b.mtimeMs || a.f.localeCompare(b.f));
+  } catch { return null; }
+  const re = /mode_select_value[\x00-\x1f\x80-\xff]{1,16}([a-z][a-z0-9.\-]{4,80})/g;
+  let key = null;
+  for (const x of files) {
+    let buf; try { buf = fs.readFileSync(x.p); } catch { continue; }
+    const s = buf.toString('latin1'); let m;
+    while ((m = re.exec(s))) key = m[1];
+  }
+  return key;
+}
+
+async function getFreePort() {
+  return await new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+// ---------------------------------------------------------------- 1. Core / modules / lazy policy
+section('核心与按需策略');
+const health = await fetchJson(`${BASE}/api/health`);
+check('health V0.1（含进程资源自报 rssMB / heapUsedMB 与 gzip 标记）',
+  health.status === 200 && health.json?.ok === true && health.json?.version === '0.1' &&
+  typeof health.json?.rssMB === 'number' && health.json.rssMB > 0 && typeof health.json?.heapUsedMB === 'number' && health.json.gzip === true,
+  `version=${health.json?.version} pid=${health.json?.pid} rss=${health.json?.rssMB}MB heap=${health.json?.heapUsedMB}MB`);
+
+const mods = await fetchJson(`${BASE}/api/modules`);
+const cats = mods.json?.categories || [];
+check('4 个分类（豆包 / 工程 / 模型 / 硬件）',
+  cats.length === 4 && cats.map((c) => c.id).join(',') === 'doubao,project,models,core',
+  cats.map((c) => `${c.id}:${c.label}`).join(' | '));
+const byId = Object.fromEntries(cats.map((c) => [c.id, c]));
+check('豆包会话与实时观测已合并为默认展开的常驻首栏',
+  byId.doubao?.defaultOpen === true && byId.doubao?.lazy === false && JSON.stringify(byId.doubao?.modules) === '[]' && /上下文用量/.test(byId.doubao?.hint || ''),
+  `hint=${byId.doubao?.hint}`);
+check('工程 / 模型 / 硬件默认关闭且懒加载；模型在硬件之上，硬件置底',
+  byId.project?.defaultOpen === false && byId.project?.lazy === true && byId.project?.modules?.join(',') === 'project' &&
+  byId.models?.defaultOpen === false && byId.models?.lazy === true && byId.models?.modules?.join(',') === 'models' &&
+  byId.core?.defaultOpen === false && byId.core?.lazy === true && byId.core?.modules?.join(',') === 'system' &&
+  cats[2]?.id === 'models' && cats[3]?.id === 'core');
+check('所有大栏均可开合（无不可折叠的 alwaysOn 标记）', cats.every((c) => c.alwaysOn !== true));
+
+const bare = await fetchJson(`${BASE}/api/snapshot`);
+const snap = bare.json || {};
+const leaked = ['system', 'gpu', 'git', 'processes', 'models'].filter((k) => k in snap);
+check('默认快照不读取硬件 / 工程 / 模型目录', bare.status === 200 && leaked.length === 0, leaked.length ? `leaked=${leaked.join(',')}` : 'zero lazy reads');
+{
+  // Transport: gzip for large JSON/text bodies; plain responses still work when the client does not accept gzip.
+  const plain = await rawGet(`${BASE}/api/snapshot`, { 'Accept-Encoding': 'identity' });
+  const gz = await rawGet(`${BASE}/api/snapshot`, { 'Accept-Encoding': 'gzip' });
+  const htmlGz = await rawGet(`${BASE}/`, { 'Accept-Encoding': 'gzip' });
+  let gzOk = false; try { gzOk = !!JSON.parse(zlib.gunzipSync(gz.buf).toString('utf8')).doubao; } catch {}
+  check('传输优化：/api/snapshot 与首页支持 gzip（实测压缩后体积明显更小、可正常解码；不接受 gzip 时回退明文）',
+    plain.status === 200 && !plain.headers['content-encoding'] && gz.status === 200 && gz.headers['content-encoding'] === 'gzip' &&
+    /accept-encoding/i.test(String(gz.headers.vary || '')) && gzOk && gz.buf.length < plain.buf.length * 0.6 &&
+    htmlGz.headers['content-encoding'] === 'gzip' && htmlGz.buf.length < 60000,
+    `snapshot 明文 ${plain.buf.length}B → gzip ${gz.buf.length}B（${(gz.buf.length / plain.buf.length * 100).toFixed(0)}%）· 首页 gzip ${htmlGz.buf.length}B`);
+}
+check('默认快照携带热缓存、思考强度、真实额度消耗、当前上下文用量、真实模型采样与辅助估算',
+  !!snap.cacheWatch && !!snap.doubao?.effort && !!snap.doubao?.usage && !!snap.doubao?.context && !!snap.doubao?.realSample && !!snap.doubao?.quota);
+check('首卡口径尾注与新语义一致：不再出现「100% 截平 / 估算触顶 / capped / 截断 / 压缩」旧口径',
+  typeof snap.doubao?.note === 'string' && /估算超窗/.test(snap.doubao.note) && /真值仅在聊天页前端内存/.test(snap.doubao.note) &&
+  !/100% 截平|估算触顶|capped|truncat|compacted|封顶/i.test(snap.doubao.note),
+  (snap.doubao?.note || '').slice(0, 80) + '…');
+
+section('发布卫生、隐私与本地服务安全边界');
+{
+  const bodyHasPrivate = (txt) => /[A-Za-z]:\\/.test(txt) || /\/Users\//i.test(txt) || /\/home\//i.test(txt);
+  check('health / snapshot 不暴露仓库与本机私有路径（无 repo 字段、无盘符/用户目录路径）',
+    !('repo' in (health.json || {})) && !('repo' in (snap.server || {})) && !bodyHasPrivate(health.text) && !bodyHasPrivate(bare.text),
+    `healthKeys=${Object.keys(health.json || {}).join(',')} · serverKeys=${Object.keys(snap.server || {}).join(',')}`);
+  const htmlResp = await rawGet(`${BASE}/`);
+  const htmlText = htmlResp.buf.toString('utf8');
+  check('首页与接口带安全响应头（nosniff / CSP / SAMEORIGIN / no-referrer）且页面不硬编码本机仓库路径',
+    htmlResp.status === 200 && htmlResp.headers['x-content-type-options'] === 'nosniff' &&
+    htmlResp.headers['x-frame-options'] === 'SAMEORIGIN' && htmlResp.headers['referrer-policy'] === 'no-referrer' &&
+    /default-src 'self'/.test(String(htmlResp.headers['content-security-policy'] || '')) &&
+    !PRIVACY_RE.test(htmlText));
+  const badHost = await rawGet(`${BASE}/api/health`, { Host: 'evil.example' });
+  check('DNS 重绑定防护：非回环 Host 头被拒绝（403）', badHost.status === 403);
+  const badOrigin = await rawGet(`${BASE}/api/health`, { Origin: 'http://evil.example' });
+  check('跨站读取防护：非本机 Origin 请求被拒绝（403）', badOrigin.status === 403);
+  const pre = await rawReq('OPTIONS', `${BASE}/api/push`, { Origin: `http://127.0.0.1:${new URL(BASE).port || 80}`, 'Access-Control-Request-Method': 'POST' });
+  check('预检请求被拒绝且不返回通配 CORS 头（405，无 Access-Control-Allow-Origin）',
+    pre.status === 405 && !pre.headers['access-control-allow-origin'] && !pre.headers['access-control-allow-methods']);
+  const noHdr = await rawReq('POST', `${BASE}/api/cache/config`, { 'Content-Type': 'application/json' }, JSON.stringify({ ttlSec: 180 }));
+  check('写接口缺少自定义防护头被拒绝（403，防跨站简单请求/表单 CSRF）', noHdr.status === 403);
+  const wrongCt = await rawReq('POST', `${BASE}/api/cache/config`, { 'Content-Type': 'text/plain', 'X-Local-Session-Monitor': '1' }, '{}');
+  check('写接口非 application/json 被拒绝（415），跨站 text/plain 无法触发写操作', wrongCt.status === 415);
+  const big = await rawReq('POST', `${BASE}/api/push`, { ...POST_HEADERS, 'Content-Length': String(200 * 1024) }, 'x'.repeat(200 * 1024));
+  check('请求体大小上限生效：200KB 请求被拒绝（413）且服务仍可用', big.status === 413 && (await fetchJson(`${BASE}/api/health`)).status === 200, `status=${big.status}`);
+  const bigChunked = await rawReq('POST', `${BASE}/api/push`, POST_HEADERS, 'x'.repeat(100 * 1024));
+  check('分块/无 Content-Length 的 100KB 请求同样被 413 拒绝（读取过程中累计上限）', bigChunked.status === 413 && (await fetchJson(`${BASE}/api/health`)).status === 200, `status=${bigChunked.status}`);
+  const arrJson = await rawReq('POST', `${BASE}/api/push`, { ...POST_HEADERS, 'Content-Length': '2' }, '[]');
+  check('JSON 顶层数组/非对象被拒绝（400）', arrJson.status === 400);
+  const trav1 = await rawGet(`${BASE}/..%2f..%2fconfig.json`);
+  const trav2 = await rawGet(`${BASE}/state/catalog-state.json`);
+  const trav3 = await rawGet(`${BASE}/logs/server.out.log`);
+  check('静态路由白名单：路径穿越 / state / logs 均不可读（404）', [trav1, trav2, trav3].every((r) => r.status === 404));
+}
+
+// ---------------------------------------------------------------- 2. Doubao current model + real sample
+section('豆包当前模型（本地实读）与真实模型采样');
+const realModel = scanRealDoubaoModel();
+const dm = snap.doubao?.model || {};
+check('豆包当前模型来自豆包本地模型选择，与 Local Storage 一致',
+  dm.available === true && dm.source === 'doubao-localstorage' && !!dm.key && dm.key === realModel,
+  `${dm.label} · ${dm.key} · file=${dm.file}`);
+const rs = snap.doubao?.realSample || {};
+check('真实模型采样：最近发送实读键后缀 1017，而菜单标称 1214 → 不一致被明确标出',
+  rs.available === true && rs.source === 'doubao-frontend-log' && /-261017$/.test(rs.modelKey || '') && rs.modelName === 'DeepSeek V4.1 Flash' &&
+  Number.isInteger(rs.effortLevel) && rs.effortLevel >= 1 && rs.effortLevel <= 7 && rs.declaredVersion === '1214' && rs.keyVersion === '1017' && rs.mismatch === true &&
+  rs.comparable === true && rs.sameModel === true && rs.status === 'mismatch' &&
+  (rs.catalogTags || []).some((t) => /1214\s*更新/.test(t)) && /1017/.test(rs.note || '') && /1214/.test(rs.note || ''),
+  `${rs.modelName} · ${rs.modelKey} · 标称 ${rs.declaredVersion} vs 采样 ${rs.keyVersion} · effort=${rs.effortLevel} · sent=${rs.sentAt ? new Date(rs.sentAt).toISOString() : '—'}`);
+
+// ---------------------------------------------------------------- 3. Effort + real usage + local estimate
+section('思考强度（实读）· 真实额度消耗（前端日志实读）· 本地估算辅助');
+const ef = snap.doubao?.effort || {};
+const effScopeOk = (ef.lastSent?.conversationId && ef.lastSent.conversationId.length > 0) || ef.fallbackToLatest === true;
+check('思考强度实读：取前端日志最近一次完整发送，档位映射自洽（非残缺事件档位 0；隔离夹具严格覆盖最高档 7）',
+  ef.available === true && Number.isInteger(ef.level) && ef.level >= 1 && ef.level <= 5 && typeof ef.label === 'string' && ef.label.length > 0 && ef.label !== '0' &&
+  ef.isMax === (ef.level === 7) && ef.isDefault === (ef.level === ef.defaultLevel) &&
+  ef.levelsCount === 5 && ef.defaultLevel === 5 && ef.defaultName === '高' && ef.source === 'doubao-frontend-log' &&
+  effScopeOk && ef.recentSends >= 1 && (!ef.lastSent?.modelKey || ef.lastSent.modelKey === dm.key),
+  `level=${ef.level} ${ef.label} ${ef.fallbackToLatest ? '（当前会话无记录，回退最近发送）' : '（当前会话发送）'} sends=${ef.recentSends}`);
+
+const usage = snap.doubao?.usage || {};
+const uc = usage.current || {};
+const utypes = uc.types || [];
+const byTypeSum = Object.values(uc.byType || {}).reduce((a, b) => a + b, 0);
+const latestPkgSum = uc.latest ? (uc.latest.packages || []).reduce((a, p) => a + (p.amount || 0), 0) : null;
+const hasCurrentUsage = uc.messageCount >= 1;
+const usageBaseOk = usage.available === true && usage.real === true && usage.estimated === false && usage.source === 'doubao-frontend-log-commerce' &&
+  typeof uc.convId === 'string' && uc.convId.length > 0 &&
+  usage.balance?.available === false && /未缓存/.test(usage.balance?.label || '') &&
+  usage.coverage?.fileCount >= 1 && usage.coverage?.files?.length === usage.coverage.fileCount &&
+  usage.coverage?.messageCount >= uc.messageCount && usage.coverage?.eventUpdates >= usage.coverage.messageCount && usage.coverage?.scannedBytes > 0 &&
+  usage.coverage?.filesOnDisk >= usage.coverage?.fileCount && usage.coverage?.maxFiles >= usage.coverage?.fileCount && /去重/.test(usage.note || '') && /不是账单/.test(usage.note || '') && /免费\/减免/.test(usage.note || '');
+const usageCurrentOk = hasCurrentUsage
+  ? (uc.chargedCount + uc.freeCount + uc.unknownCount === uc.messageCount &&
+     near(uc.total, byTypeSum) && near(uc.total, utypes.reduce((a, t) => a + t.amount, 0)) &&
+     utypes.every((t) => t.amount >= 0 && t.count >= 1 && t.label === usage.typeLabels?.[t.type]) &&
+     !!uc.latest && uc.latest.convId === uc.convId && uc.latest.updates >= 1 && near(uc.latest.total, latestPkgSum) && !!uc.latest.primaryTypeLabel)
+  : (uc.messageCount === 0 && uc.total === 0 && !uc.latest && !uc.latestCharged);
+check('真实额度消耗：本会话累计按消息去重、分类型拆分与总额自洽（当前会话无记录时诚实为 0），余额明确未缓存',
+  usageBaseOk && usageCurrentOk,
+  `本会话 ${uc.total} 点 / ${uc.messageCount} 条（计费 ${uc.chargedCount} 免费 ${uc.freeCount}）· 类型 ${utypes.map((t) => t.label + ':' + t.amount).join(' ')} · 日志 ${usage.coverage?.fileCount} 文件/${usage.coverage?.messageCount} 条消息/${usage.coverage?.eventUpdates} 次事件 · 最近一轮 ${uc.latest?.total} 点 ${uc.latest?.primaryTypeLabel}`);
+check('真实额度：全日志最近一轮与当前会话归属清晰（outsideCurrent 与 convId 一致）',
+  !!usage.latest && typeof usage.latest.outsideCurrent === 'boolean' && usage.latest.outsideCurrent === (usage.latest.convId !== uc.convId) && usage.latest.updates >= 1,
+  `latest=${usage.latest?.convId === uc.convId ? '当前会话' : '其它会话'} ${usage.latest?.total} 点 · updates=${usage.latest?.updates}`);
+check('真实额度：本轮真实消耗取最近计费轮 latestCharged，免费/减免轮不把主数字冲成 0（当前会话无记录时为空不伪造）',
+  hasCurrentUsage
+    ? (!!uc.latestCharged && uc.latestCharged.total > 0 && uc.latestCharged.free === false && uc.latestCharged.convId === uc.convId &&
+       (uc.latest.messageId === uc.latestCharged.messageId || (uc.latest.free === true && uc.latest.total === 0 && uc.latest.recv >= uc.latestCharged.recv)) &&
+       near(uc.latestCharged.total, (uc.latestCharged.packages || []).reduce((a, p) => a + (p.amount || 0), 0)))
+    : (!uc.latestCharged && uc.total === 0),
+  `latest=${uc.latest?.messageId} ${uc.latest?.total} 点 ${uc.latest?.primaryTypeLabel} · latestCharged=${uc.latestCharged?.messageId} ${uc.latestCharged?.total} 点 ${uc.latestCharged?.primaryTypeLabel} · filesOnDisk=${usage.coverage?.filesOnDisk}`);
+
+const quota = snap.doubao?.quota || {};
+const cc = snap.doubao?.composition || {};
+check('本地估算辅助：倍率 × 整会话可见 tokens 自洽，且不与真实消耗混淆、余额未缓存',
+  quota.estimated === true && quota.priceMultiplier === 0.01 && quota.tokensEst === cc.totalTokens &&
+  quota.weightedEst === Math.round(cc.totalTokens * 0.01) && quota.realQuotaAvailable === false &&
+  quota.recentSends >= 1 && (!quota.lastSent || quota.lastSent.effortName === ef.label) &&
+  /非账单|不等同/.test(quota.note || '') && /未缓存/.test(quota.note || '') && /commerce_usage_data_v1/.test(quota.note || ''),
+  `倍率=${quota.priceMultiplier}x tokens=${quota.tokensEst} → ≈${quota.weightedEst} 单位（辅助）`);
+
+// ---------------------------------------------------------------- 4. Current-window context usage
+section('当前上下文用量（豆包轨迹本地重建估算）');
+const ctx = snap.doubao?.context || {};
+const ctxExpectState = ctx.windowKnown ? (ctx.overWindow ? 'over' : ctx.pct >= 0.85 ? 'high' : ctx.pct >= 0.7 ? 'warn' : 'ok') : 'unknown-window';
+check('当前上下文用量：双轨估算（真值位未缓存）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
+  ctx.estimated === true && ctx.available === true && ctx.windowKnown === true && ctx.matched === true &&
+  ctx.windowTokens === dm.catalog?.window && ctx.modelKey === dm.key &&
+  ctx.truth?.available === false && ctx.truth?.field === 'ext.context_window_usage' && ctx.truth?.usedTokens === null &&
+  /未缓存|前端内存/.test(ctx.truth?.reason || '') &&
+  !('capped' in ctx) && !('resets' in ctx) && !('truncations' in ctx) && !('compacted' in ctx) &&
+  Number.isFinite(ctx.usedTokens) && ctx.usedTokens > 0 && ctx.usedTokens <= ctx.windowTokens &&
+  near(ctx.pct, ctx.usedTokens / ctx.windowTokens, 1e-9) && ctx.pct <= 1 &&
+  Number.isFinite(ctx.rawUsedTokens) && ctx.rawUsedTokens >= ctx.usedTokens &&
+  (ctx.overWindow
+    ? (ctx.rawUsedTokens > ctx.windowTokens && ctx.rawPct > 1 && ctx.usedTokens === ctx.windowTokens && near(ctx.pct, 1, 1e-9) && ctx.state === 'over')
+    : (ctx.rawUsedTokens === ctx.usedTokens && ctx.state === ctxExpectState && ctx.state !== 'over')) &&
+  ctx.barPct === Math.min(1, Math.max(0, ctx.pct)) && ctx.barPct <= 1 &&
+  ctx.totalTokens >= ctx.rawUsedTokens && ctx.activeEvents <= ctx.sessionEvents && ctx.sessionEvents > 0 &&
+  ctx.thresholds?.warn === 0.7 && ctx.thresholds?.high === 0.85 &&
+  Number.isInteger(ctx.boundaryResets) && ctx.boundaryResets >= 0 &&
+  ctx.source === 'doubao-trajectory-reconstruction' && /本地重建/.test(ctx.note || '') && /非服务端/.test(ctx.note || '') &&
+  /totalTokens/.test(ctx.note || '') && /context_window_usage/.test(ctx.note || '') && /估算超窗/.test(ctx.note || '') && !/100% 截平/.test(ctx.note || ''),
+  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 边界重置 ${ctx.boundaryResets} · 真值 ${ctx.truth?.available ? '可用' : '未缓存'}`);
+
+// ---------------------------------------------------------------- 5. Doubao-native context composition
+section('上下文构成（整会话可见内容累计 · 豆包轨迹本地估算）');
+const groups = cc.groups || [];
+const maxTok = groups.reduce((m, g) => Math.max(m, g.tokens || 0), 0);
+const topByTokens = groups.slice().sort((a, b) => b.tokens - a.tokens)[0];
+const pctSum = groups.reduce((s, g) => s + (g.pct || 0), 0);
+check('上下文构成可用且含 占比最高', cc.available === true && groups.length >= 1 && !!cc.top && cc.top.label && Number.isFinite(cc.top.pct),
+  `top=${cc.top?.label} ${(cc.top?.pct * 100).toFixed(1)}% · ${cc.top?.tokens} tok · total=${cc.totalTokens}`);
+check('占比最高与最大类一致（按 tokens 降序）', cc.top?.id === topByTokens?.id && cc.top?.tokens === maxTok && groups.every((g, i) => !i || groups[i - 1].tokens >= g.tokens),
+  `top=${cc.top?.id}(${maxTok})`);
+check('构成占比合计为 100%', Math.abs(pctSum - 1) < 0.002, `sum=${pctSum.toFixed(5)}`);
+check('分组与总 tokens 自洽（求和 = totalTokens）', Math.abs(groups.reduce((s, g) => s + g.tokens, 0) - cc.totalTokens) <= 1, `sum=${groups.reduce((s, g) => s + g.tokens, 0)} total=${cc.totalTokens}`);
+const toolGroupsTok = groups.filter((g) => g.id === 'toolResult' || g.id === 'toolCall').reduce((s, g) => s + g.tokens, 0);
+const toolList = cc.tools || [];
+check('工具细分存在且按 tokens 降序', toolList.length >= 1 && toolList.every((t, i) => !i || toolList[i - 1].tokens >= t.tokens) && toolList.every((t) => t.calls > 0 && t.tokens > 0 && t.resultTokens >= 0 && t.callTokens >= 0),
+  `${toolList.length}/${cc.toolCount} 个 · Top=${toolList[0]?.name} ${(toolList[0]?.pct * 100).toFixed(1)}% (${toolList[0]?.calls} 次)`);
+check('工具细分与工具类分组同口径（完整时求和一致）',
+  cc.toolCount > toolList.length || Math.abs(toolList.reduce((s, t) => s + t.tokens, 0) - toolGroupsTok) <= 1,
+  `tools=${toolList.reduce((s, t) => s + t.tokens, 0)} groups=${toolGroupsTok}`);
+check('上下文构成标注为整会话累计估算、非当前窗口、非服务端 usage',
+  cc.estimated === true && cc.source === 'doubao-trajectory' && /本地估算/.test(cc.note || '') && /不代表服务端/.test(cc.note || '') &&
+  /不是当前上下文窗口用量/.test(cc.note || '') && /当前上下文用量/.test(cc.note || ''));
+
+// ---------------------------------------------------------------- 6. On-demand modules
+section('按需采集（模型目录实时保鲜 / 工程 / 硬件）');
+const modelSnap = await fetchJson(`${BASE}/api/snapshot?modules=models`);
+const catalog = modelSnap.json?.models || {};
+const models = catalog.models || [], modes = catalog.modes || [];
+const mf = catalog.meta?.freshness || {};
+const bundledCount = (() => { try { return (JSON.parse(fs.readFileSync(path.join(__dirname, 'models.json'), 'utf8')).models || []).length; } catch { return null; } })();
+check('模型目录仅展开时拉取：实时解析 live、非 stale，来源 / 签名 / 刷新时间 / 用时可见',
+  modelSnap.status === 200 && models.length >= 15 && modes.length === 2 && catalog.meta?.modelCount === models.length && catalog.meta?.modeCount === modes.length &&
+  !('system' in modelSnap.json) && !('git' in modelSnap.json) &&
+  mf.sourceKind === 'live' && mf.stale === false && mf.baseline === false && mf.fixture === false &&
+  mf.refreshedAt > 0 && /^[0-9a-f]{12}$/.test(mf.sourceSig || '') && typeof mf.lastDurationMs === 'number' && mf.lastDurationMs >= 0 &&
+  typeof mf.ttlSec === 'number' && mf.ttlSec >= 60 && mf.autoRefresh === true && mf.refreshCount >= 1 &&
+  /结构校验通过：menu_item_list \d+ 项 → \d+ 模型 \/ \d+ 模式/.test(mf.parseNote || '') &&
+  /IndexedDB/.test(mf.sourceLabel || '') && /chrome_doubao-launcher_0/.test(mf.sourceDetail || ''),
+  `${models.length} 模型/${modes.length} 模式 · 来源 ${mf.sourceKind} · 签名 ${mf.sourceSig} · 用时 ${mf.lastDurationMs}ms · 已刷新 ${mf.refreshCount} 次 · 解析器：${mf.parseNote} · 内置基线 ${bundledCount} 个${bundledCount !== null && bundledCount !== models.length ? '（实时目录与打包基线不同，已吃到新菜单）' : ''}`);
+const famCounts = Object.fromEntries((catalog.meta?.families || []).map((f) => [f.name, f.count]));
+check('模型家族分组完整、计数与模型列表一致、求和=模型数',
+  (catalog.meta?.families || []).length >= 6 && Object.values(famCounts).reduce((a, b) => a + b, 0) === models.length &&
+  (catalog.meta.families || []).every((f) => f.count === models.filter((m) => m.family === f.name).length && f.count > 0),
+  Object.entries(famCounts).map(([k, v]) => `${k}:${v}`).join(' '));
+const keys = models.map((m) => m.key);
+check('模型键唯一且字段完整（窗口 / 思考档位 / level 映射 / 倍率 / 标签）',
+  new Set(keys).size === models.length && models.every((m) => m.key && m.name && m.family && m.window > 0 && Array.isArray(m.efforts) && m.efforts.length > 0 &&
+    Array.isArray(m.effortLevels) && m.effortLevels.length === m.efforts.length && m.defaultLevel != null && Array.isArray(m.tags)),
+  `sample=${models[0].name} ${models[0].windowLabel} efforts=${models[0].efforts.join('/')}`);
+check('模型倍率来自菜单标签（至少一个模型带 x 倍率）', models.some((m) => typeof m.priceMultiplier === 'number' && m.priceMultiplier > 0),
+  models.filter((m) => m.priceMultiplier != null).slice(0, 4).map((m) => `${m.name} ${m.priceMultiplier}x`).join(' · '));
+check('对话模式为 快速 / 专家 且非模型条目', modes.map((m) => m.name).join('/') === '快速/专家' && models.every((m) => !modes.some((x) => x.key === m.key)),
+  modes.map((m) => `${m.name}(${m.key})`).join(' · '));
+check('当前模型在目录中命中且唯一高亮', catalog.matched === true && catalog.current?.key === dm.key && catalog.current?.name === dm.label &&
+  models.filter((m) => m.isCurrent).length === 1 && dm.catalog?.window === catalog.current?.window,
+  `${catalog.current?.name} · ${catalog.current?.windowLabel} · 默认思考 ${catalog.current?.defaultEffort} · 倍率 ${catalog.current?.priceMultiplier}x`);
+check('模型目录快照携带真实模型采样对照（1214 vs 1017 不一致）',
+  catalog.realSample?.modelKey === rs.modelKey && catalog.realSample?.mismatch === true && catalog.realSample?.declaredVersion === '1214' && catalog.realSample?.keyVersion === '1017');
+const rfc0 = mf.refreshCount || 0;
+const rf = await postJson(`${BASE}/api/catalog/refresh`, {});
+const rff = rf.json?.freshness || {};
+check('POST /api/catalog/refresh（未 force）：签名未变则复用不重读；响应带 models 聚合',
+  rf.status === 200 && rf.json?.ok === true &&
+  ((rf.json?.reused === true && rf.json?.changed === false && rff.refreshCount === rfc0) || (rf.json?.changed === true && rff.refreshCount === rfc0 + 1)) &&
+  !!rf.json?.models?.meta?.freshness && rff.sourceKind === 'live' && rff.stale === false && !!rf.json?.doubao?.context,
+  rf.json?.reused ? `reused 未重读 · 刷新次数仍 ${rff.refreshCount}` : `来源已变化，重读 1 次 · 刷新次数 ${rff.refreshCount}`);
+
+const sys = await fetchJson(`${BASE}/api/snapshot?modules=system`);
+check('按需 system：CPU / 内存 / 磁盘 / GPU', sys.status === 200 && sys.json?.system && Number.isFinite(sys.json.system.cpuPct) && Array.isArray(sys.json.system.disks) && sys.json.gpu,
+  `cpu=${sys.json?.system?.cpuPct}% mem=${sys.json?.system?.memPct}% gpu=${sys.json?.gpu?.available ? (sys.json.gpu.primary?.utilPct + '% ' + sys.json.gpu.primary?.name) : 'unavailable'}`);
+check('system 请求不携带 git / processes / models', !('git' in (sys.json || {})) && !('processes' in (sys.json || {})) && !('models' in (sys.json || {})));
+const proj = await fetchJson(`${BASE}/api/snapshot?modules=project`);
+const repoConfigured = snap.server?.repoConfigured === true;
+const projGitOk = repoConfigured
+  ? proj.json?.git?.ok === true
+  : (proj.json?.git?.ok === false && proj.json?.git?.configured === false && proj.json?.git?.repo === null && /未配置/.test(proj.json?.git?.error || ''));
+check('按需 project：Git 边界（未配置 repo 时不执行 git、不暴露仓库路径）+ 进程', proj.status === 200 && projGitOk && proj.json?.processes,
+  `configured=${repoConfigured} branch=${proj.json?.git?.branch} changes=${proj.json?.git?.changeTotal} procs=${proj.json?.processes?.items?.length}`);
+check('project 请求不携带 system / gpu / models', !('system' in (proj.json || {})) && !('gpu' in (proj.json || {})) && !('models' in (proj.json || {})));
+{
+  // 进程命令行脱敏实测：真实启动一个带“scripts”路径的 node 子进程，确认快照里只保留 …\文件名
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-proc-'));
+  fs.mkdirSync(path.join(probeDir, 'scripts'), { recursive: true });
+  const probeScript = path.join(probeDir, 'scripts', 'probe-worker.js');
+  fs.writeFileSync(probeScript, 'setTimeout(() => {}, 30000);');
+  let probeChild = null;
+  let probeRow = null;
+  try {
+    probeChild = spawn(process.execPath, [probeScript, 'C:/private-repo-demo/scripts/probe-extra.js'], { stdio: 'ignore' });
+    for (let i = 0; i < 10 && !probeRow; i++) {
+      await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 700));
+      const pProj = await fetchJson(`${BASE}/api/snapshot?modules=project`);
+      probeRow = (pProj.json?.processes?.items || []).find((it) => it.pid === probeChild.pid) || null;
+    }
+    const txt = `${probeRow?.command || ''} | ${probeRow?.short || ''}`;
+    const redactOk = !!probeRow && !/(?:^|[\s"'])[A-Za-z]:[\\/]|\/Users\/|\/home\//.test(txt) && /probe-worker\.js/.test(txt) && /probe-extra\.js/.test(txt) && txt.includes('…');
+    check('进程命令行脱敏：绝对路径（含用户名 / 目录名）只保留“…\\文件名”，不向快照泄露', redactOk,
+      probeRow ? `short=${probeRow.short} command=${probeRow.command}` : 'probe process not found in project snapshot');
+  } finally {
+    try { if (probeChild) probeChild.kill(); } catch {}
+    await new Promise((r) => setTimeout(r, 150));
+    try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {}
+  }
+}
+const compatMods = await fetchJson(`${BASE}/api/snapshot?modules=live,unknown`);
+check('未知 modules 查询兼容：不触发硬件/模型采集、不返回非豆包数据源',
+  compatMods.status === 200 && !!compatMods.json?.doubao && !('models' in compatMods.json) && !('system' in compatMods.json) && !(OLD_APP_RE.test(compatMods.text)));
+
+section('源码洗净回归守卫');
+const sourceFiles = ['server.mjs', 'index.html', 'config.json', 'models.json', 'README.md', 'selftest.mjs', 'launch.ps1', 'stop.ps1', 'report.mjs', 'LICENSE', 'CHANGELOG.md', '.gitignore', 'RELEASE_MANIFEST.md', 'SKILL.md', 'install-autostart.ps1', 'uninstall-autostart.ps1'];
+{
+  const skillText = fs.readFileSync(path.resolve(__dirname, 'SKILL.md'), 'utf8');
+  const fm = (skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
+  const nm = (fm.match(/^name:\s*([a-z0-9-]+)\s*$/m) || [])[1] || '';
+  const dm = (fm.match(/^description:\s*(.+)$/m) || [])[1] || '';
+  check('SKILL.md 自包含技能包基础校验（根目录、name=local-session-monitor、description 1–300 字符、含非官方声明）',
+    nm === 'local-session-monitor' && dm.length >= 1 && dm.length <= 300 && /非官方/.test(skillText) &&
+    fs.existsSync(path.resolve(__dirname, 'launch.ps1')) && fs.existsSync(path.resolve(__dirname, 'server.mjs')),
+    `name=${nm} desc=${dm.length} chars`);
+}
+const dirty = sourceFiles.filter((f) => OLD_APP_RE.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
+check(`监控源码 / 配置 / 目录 / 文档不含非豆包痕迹（${sourceFiles.length} 个交付文件全扫）`, dirty.length === 0, dirty.length ? `dirty=${dirty.join(',')}` : `scanned ${sourceFiles.length} files`);
+{
+  const privHits = sourceFiles.filter((f) => PRIVACY_RE.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
+  check('隐私守卫：交付文件不含本机用户名 / 本机 Profile 目录名 / 私有仓库名', privHits.length === 0, privHits.length ? `hits=${privHits.join(',')}` : `scanned ${sourceFiles.length} files`);
+  const gi = fs.readFileSync(path.resolve(__dirname, '.gitignore'), 'utf8');
+  check('.gitignore 排除运行期状态 / 日志 / 进程目录（state/ logs/ run/）',
+    /^\/?state\/\s*$/m.test(gi) && /^\/?logs\/\s*$/m.test(gi) && /^\/?run\/\s*$/m.test(gi));
+  const cfgCheck = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'config.json'), 'utf8'));
+  check('默认 config.json 不内置任何私有仓库路径（repo 为空，运行时按需配置）', cfgCheck.repo === '', `repo=${JSON.stringify(cfgCheck.repo)}`);
+  const longIdHits = sourceFiles.filter((f) => /\b\d{15,}\b/.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
+  check('隐私守卫：交付文件不含疑似真实会话 / 消息长数字 ID（夹具改用 fixture-conv-* 合成值）', longIdHits.length === 0, longIdHits.length ? `hits=${longIdHits.join(',')}` : `scanned ${sourceFiles.length} files`);
+  // 补充：扫描 IDE 编辑器名残留（仅排除 CSS 指针属性声明；源码用拆分字面量构造，避免守卫自命中）
+  const ideWord = new RegExp('cur' + 'sor', 'i');
+  const cssPtrDecl = new RegExp('cur' + 'sor\\s*:\\s*[^;}"\']+', 'gi');
+  const ideHits = sourceFiles.filter((f) => ideWord.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8').replace(cssPtrDecl, '')));
+  check('开源卫生补充：除 CSS 指针属性外无 IDE 编辑器名 / 规则文件残留', ideHits.length === 0, ideHits.length ? `hits=${ideHits.join(',')}` : `scanned ${sourceFiles.length} files`);
+}
+check('洗净守卫自检：合成禁用词可被正则捕获，正常豆包模型名不误报',
+  OLD_APP_RE.test(Buffer.from('YW50aWdyYXZpdHk=', 'base64').toString('utf8')) &&
+  OLD_APP_RE.test(Buffer.from('Y2xhdWRl', 'base64').toString('utf8')) &&
+  !OLD_APP_RE.test('本地会话观测台 DeepSeek V4.1 Flash Kimi K3.2 Qwen GLM MiniMax'),
+  'synthetic positive + negative control');
+
+// ---------------------------------------------------------------- 7. UI DOM (headless Chromium)
+section('界面 DOM（无头 Chromium 实测渲染）');
+if (fs.existsSync(CHROME)) {
+  const domRes = spawnSync(CHROME, [
+    '--headless', '--disable-gpu', '--no-sandbox', '--hide-scrollbars', '--window-size=1280,4200',
+    '--virtual-time-budget=6500', '--dump-dom', `${BASE}/`,
+  ], { encoding: 'utf8', timeout: 25000, maxBuffer: 32 * 1024 * 1024 });
+  const dom = domRes.stdout || '';
+  const cStart = dom.indexOf('<div id="categories">');
+  const fStart = dom.indexOf('<footer class="foot"', cStart);
+  const rendered = cStart >= 0 && fStart > cStart ? dom.slice(cStart, fStart) : '';
+  const doubaoStart = rendered.indexOf('id="cat-doubao"');
+  const projectStart = rendered.indexOf('id="cat-project"', doubaoStart);
+  const modelsStart = rendered.indexOf('id="cat-models"', projectStart);
+  const coreStart = rendered.indexOf('id="cat-core"', modelsStart);
+  const doubaoHtml = doubaoStart >= 0 && projectStart > doubaoStart ? rendered.slice(doubaoStart, projectStart) : '';
+  check('headless DOM 已渲染合并后的豆包首栏', doubaoHtml.length > 4000, `len=${doubaoHtml.length}`);
+  const footHtml = fStart >= 0 ? dom.slice(fStart, dom.indexOf('</footer>', fStart) + 9) : '';
+  check('footer 不暴露本机私有仓库路径（显示「本机回环只读」+ 版本/更新时间）',
+    footHtml.includes('本机回环只读') && /V0\.1/.test(footHtml.replace(/<[^>]+>/g, '')) && !PRIVACY_RE.test(footHtml) && !/[A-Za-z]:\\/.test(footHtml) && !/\brepo\b/i.test(footHtml),
+    shortText(footHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 100));
+  const headEnd = doubaoHtml.indexOf('class="cat-body"');
+  const doubaoHead = headEnd > 0 ? doubaoHtml.slice(0, headEnd) : '';
+  const heroHtml = doubaoHtml.includes('comp-card') ? doubaoHtml.slice(0, doubaoHtml.indexOf('comp-card')) : doubaoHtml;
+  check('首栏摘要：模型 + 上下文占比 + 热缓存（不再放思考强度/倍率）',
+    doubaoHead.includes(dm.label || 'DeepSeek') && /上下文 (≈\d+(\.\d+)?%|估算超窗|窗口未知)/.test(doubaoHead) && doubaoHead.includes('热缓存') &&
+    !doubaoHead.includes('思考') && !doubaoHead.includes('倍率') && !OLD_APP_RE.test(doubaoHead),
+    shortText(doubaoHead.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 130));
+  const tileLabels = [...heroHtml.matchAll(/<div class="k">([^<]+)<\/div>/g)].map((m) => m[1]);
+  check('首卡降噪：3 个大 KPI（TTFT / 热缓存 / 本轮真实消耗），已去掉「思考强度」KPI',
+    JSON.stringify(tileLabels) === JSON.stringify(['首字延迟 TTFT', '热缓存窗口', '本轮真实消耗']) && heroHtml.includes('kpis k3'),
+    tileLabels.join(' | '));
+  const ctxMainTxt = ((heroHtml.match(/<div class="ctx-num"[^>]*>[\s\S]*?<\/div>/) || [''])[0] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  check('首卡双轨上下文：真值位「豆包上下文用量 · 实读 / 未缓存」+ 本地重建估算主数字带 ≈、进度条、70%/85% 阈值与经验口径',
+    heroHtml.includes('豆包上下文用量 · 实读') && heroHtml.includes('未缓存') && heroHtml.includes('class="ctx-truth"') &&
+    heroHtml.includes('本地重建估算') && heroHtml.includes('class="ctx-approx">≈') &&
+    heroHtml.includes('class="ctx-bar"') && heroHtml.includes('class="ctx-tick t-warn"') && heroHtml.includes('class="ctx-tick t-high"') &&
+    heroHtml.includes('阈值 70% 提醒 / 85% 偏高') &&
+    heroHtml.includes('口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、未缓存）') &&
+    !/100(\.0)?%/.test(ctxMainTxt) && !/按 100% 截平|估算触顶/.test(heroHtml),
+    shortText(ctxMainTxt, 60));
+  check('上下文统计行保留高亮（窗口活跃 / 整会话 .stat-n），不再展示伪「截断 / 压缩重置」计数，折叠细节标注重建边界口径',
+    (heroHtml.match(/class="stat-n"/g) || []).length >= 2 &&
+    /<span>窗口活跃 <b class="stat-n">[\d,]+<\/b> 事件 · 整会话 <b class="stat-n">[\d,]+<\/b> 条/.test(heroHtml) &&
+    !/次压缩重置/.test(heroHtml) && !/次截断/.test(heroHtml) && !/最近压缩/.test(heroHtml) && !/截平/.test(heroHtml) &&
+    heroHtml.includes('上下文重建') && heroHtml.includes('非豆包真实压缩/截断') &&
+    /\.ctx-foot b\.stat-n\{[^}]*color:#7dd3fc[^}]*background:rgba\(56,189,248,\.13\)/.test(dom),
+    `stat-n × ${(heroHtml.match(/class="stat-n"/g) || []).length} · ${shortText((heroHtml.match(/<span>窗口活跃[\s\S]*?<\/span><\/div>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 140)}`);
+  const heroHead = heroHtml.slice(0, heroHtml.indexOf('<details class="hero-more"'));
+  const heroExpectedTitle = `${dm.label || 'DeepSeek V4.1 Flash'} ${rs.keyVersion || '1017'}`;
+  check('首卡模型名后直接显示实读采样版本（如 DeepSeek V4.1 Flash 1017），已去掉不一致告警徽标；思考强度/模型配置/轨迹收进次级折叠',
+    heroHtml.includes(`>${heroExpectedTitle}</span>`) &&
+    !heroHead.includes('真实采样') && !heroHead.includes('菜单标称') && heroHtml.includes('<details class="hero-more" data-keep="hero-more">') &&
+    !heroHead.includes('思考强度') && heroHtml.includes('思考强度（实读）') && heroHtml.includes(`${ef.label}（level ${ef.level} / 5 档`) &&
+    heroHtml.includes('不一致：菜单标称 1214 ≠ 真实采样键后缀 1017'),
+    `hero-title=${heroExpectedTitle} · 折叠详情保留采样对照`);
+  check('上下文构成卡：占比最高 + 分组 + 工具细分 + 吞吐与首字（注明整会话累计 ≠ 当前窗口）',
+    doubaoHtml.includes('上下文构成') && doubaoHtml.includes('占比最高') && doubaoHtml.includes('豆包轨迹估算') &&
+    doubaoHtml.includes('按工具细分') && doubaoHtml.includes('吞吐与首字') && doubaoHtml.includes('首字延迟 TTFT 采样') &&
+    doubaoHtml.includes('整会话可见内容合计') && doubaoHtml.includes('会话累计 ≠ 当前上下文窗口用量'),
+    `top=${cc.top?.label} ${(cc.top?.pct * 100).toFixed(1)}%`);
+  const tileVal = ((heroHtml.match(/<div class="k">本轮真实消耗<\/div><div class="v">([^<]+)/) || [])[1] || '').trim();
+  const tileSub = ((heroHtml.match(/<div class="k">本轮真实消耗<\/div>[\s\S]*?<div class="s">([^<]*)/) || [])[1] || '');
+  const expectTile = uc.latestCharged ? String(uc.latestCharged.total) : '—';
+  const tileOk = hasCurrentUsage
+    ? (!!uc.latestCharged && (tileVal === expectTile || Number(tileVal) > 0) && /本轮实读/.test(tileSub) &&
+       doubaoHtml.includes('本轮真实消耗（最近计费轮）') && doubaoHtml.includes('最近计费轮消耗构成'))
+    : (tileVal === '—' && /暂无消耗记录|—/.test(tileSub));
+  check('额度消耗卡：主口径前端日志实读（本轮真实消耗 = 最近计费轮，不被其后的免费轮冲成 0；累计 + 日志覆盖；无记录时显示 — 不伪造），余额未缓存；本地估算折叠为辅助',
+    doubaoHtml.includes('实读 · 豆包前端日志') && doubaoHtml.includes('本轮真实消耗') && doubaoHtml.includes('本会话累计') &&
+    doubaoHtml.includes('日志覆盖') && doubaoHtml.includes('实读豆包前端日志 agent_runtime_chat_cmd_delivery') &&
+    doubaoHtml.includes('真实余额 · 本地未缓存') && doubaoHtml.includes('data-keep="quota-aux"') &&
+    doubaoHtml.includes('本地估算辅助 · 模型倍率 × 可见 tokens') && doubaoHtml.includes('不与上方真实消耗混用') &&
+    tileOk &&
+    (doubaoHtml.includes('已全部覆盖') || doubaoHtml.includes('仅扫描最近')),
+    `本轮=${tileVal} 点（sub: ${shortText(tileSub, 40)}）· latestCharged=${uc.latestCharged?.total} · latest=${uc.latest?.total} ${uc.latest?.primaryTypeLabel} · 本会话累计=${uc.total} 点`);
+  check('热缓存守卫：参考 TTL / 提前预警可调输入与预设、无精确倒计时假精度、口径注明非服务端 TTL，且无重复豆包会话栏',
+    doubaoHtml.includes('热缓存守卫') && doubaoHtml.includes('自动保温') &&
+    doubaoHtml.includes('data-cache-ttl') && doubaoHtml.includes('data-cache-warn') &&
+    doubaoHtml.includes('cache-ttl-preset') && doubaoHtml.includes('cache-ttl-save') &&
+    /参考 TTL \d+s（经验值，可调）/.test(doubaoHtml) && doubaoHtml.includes('非豆包服务端 TTL') &&
+    !doubaoHtml.includes('剩余热窗口 / TTL') && !/热缓存 [^<]*余 \d+:\d\d/.test(doubaoHead) &&
+    !rendered.includes('id="cat-live"') && !rendered.includes('id="cat-session"') && !doubaoHtml.includes('class="models-card"'),
+    `ttlInput=${(doubaoHtml.match(/data-cache-ttl[^>]*value="(\d+)"/) || [])[1] || '—'}s presets=${(doubaoHtml.match(/data-action="cache-ttl-preset"/g) || []).length}`);
+  check('界面无非豆包文案或残留分区', !OLD_APP_RE.test(rendered));
+  check('工程 / 模型 / 硬件默认折叠且未渲染内容',
+    ['cat-project', 'cat-models', 'cat-core'].every((id) => {
+      const s = rendered.indexOf(`id="${id}"`);
+      const e = rendered.indexOf('</section>', s);
+      return s >= 0 && e > s && rendered.slice(s, e).includes('<div class="cat-inner"></div>');
+    }));
+  check('顺序：豆包 → 工程 → 模型 → 系统与硬件（模型下沉、硬件置底）',
+    doubaoStart >= 0 && projectStart > doubaoStart && modelsStart > projectStart && coreStart > modelsStart && coreStart > 0);
+
+  // Interactive check via Chrome DevTools Protocol: toggles, lazy panels, refresh button, details retention, wide/narrow layout.
+  const tmpUi = fs.mkdtempSync(path.join(os.tmpdir(), 'local-session-monitor-ui-'));
+  const shotWide = path.join(tmpUi, 'wide.png');
+  const shotNarrow = path.join(tmpUi, 'narrow.png');
+  let ch = null;
+  try {
+    const port = await getFreePort();
+    ch = spawn(CHROME, ['--headless', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
+      `--remote-debugging-port=${port}`, `--user-data-dir=${tmpUi}`, '--window-size=1280,3600', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    let wsUrl = null;
+    for (let i = 0; i < 50 && !wsUrl; i++) {
+      await sleep(200);
+      try { const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); const page = list.find((x) => x.type === 'page'); if (page) wsUrl = page.webSocketDebuggerUrl; } catch {}
+    }
+    if (!wsUrl) throw new Error('CDP 未就绪');
+    const ws = new WebSocket(wsUrl);
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('CDP WS error')); });
+    let seq = 0; const pend = new Map();
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { const p = pend.get(m.id); pend.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); } };
+    const send = (method, params = {}) => new Promise((resolve, reject) => { const i = ++seq; pend.set(i, { resolve, reject }); ws.send(JSON.stringify({ id: i, method, params })); });
+    const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error('eval: ' + (r.exceptionDetails.text || 'error')); return r.result?.value; };
+    const waitFor = async (expr, ms = 12000) => { const t = Date.now(); while (Date.now() - t < ms) { try { if (await ev(expr)) return true; } catch {} await sleep(250); } return false; };
+    const shot = async (file) => {
+      const h = await ev('document.documentElement.scrollHeight');
+      const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: await ev('window.innerWidth'), height: Math.min(10000, Math.max(600, h)), scale: 1 } });
+      fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
+    };
+    await send('Page.enable'); await send('Runtime.enable'); await send('Page.navigate', { url: `${BASE}/` });
+    const booted = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000`);
+    const initState = await ev(`JSON.stringify([...document.querySelectorAll('.cat')].map(c=>c.classList.contains('open')+'/'+(c.querySelector('.cat-inner').innerHTML.length>0)))`);
+    check('交互：默认仅豆包栏展开，工程/模型/硬件折叠且内容为空',
+      booted && initState === JSON.stringify(['true/true', 'false/false', 'false/false', 'false/false']), initState);
+    // Context dual-track rendering with synthetic snapshots injected at the network boundary (no production hooks).
+    const ctxInject = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(function(){
+      var orig = window.fetch;
+      window.fetch = async function(input, init){
+        var res = await orig.apply(this, arguments);
+        try {
+          var u = typeof input === 'string' ? input : (input && input.url) || '';
+          if (u.indexOf('/api/snapshot') === 0 && (!init || !init.method || init.method === 'GET')) {
+            var mode = localStorage.getItem('__selftest_ctx_mode');
+            if (mode === 'over' || mode === 'truth') {
+              var j = await res.clone().json();
+              if (j && j.doubao && j.doubao.context) {
+                if (mode === 'truth') {
+                  j.doubao.context.truth = { available:true, field:'ext.context_window_usage', usedTokens:58700, windowTokens:300000, windowLabel:'300K', pct:58700/300000, note:'来自豆包消息字段' };
+                  j.doubao.context.state = 'ok'; j.doubao.context.overWindow = false; j.doubao.context.windowKnown = true; j.doubao.context.windowTokens = 300000; j.doubao.context.windowLabel = '300K'; j.doubao.context.usedTokens = 11415; j.doubao.context.rawUsedTokens = 11415; j.doubao.context.pct = 11415/300000; j.doubao.context.rawPct = 11415/300000; j.doubao.context.barPct = 11415/300000;
+                } else {
+                  j.doubao.context = Object.assign({}, j.doubao.context, { available:true, state:'over', overWindow:true, windowKnown:true, windowTokens:300000, windowLabel:'300K', matched:true, usedTokens:300000, rawUsedTokens:499000, rawPct:1.6633, pct:1, barPct:1, activeEvents:4, sessionEvents:1400, boundaryResets:2, truth:{ available:false, field:'ext.context_window_usage', reason:'仅存在于聊天页前端内存，不落盘；以豆包「上下文用量」为准' } });
+                }
+              }
+              return new Response(JSON.stringify(j), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+            }
+          }
+        } catch (e) {}
+        return res;
+      };
+    })();` });
+    await ev(`localStorage.setItem('__selftest_ctx_mode','over')`);
+    await send('Page.navigate', { url: `${BASE}/` });
+    const overRendered = await waitFor(`!!document.querySelector('#cat-doubao .ctx-block.state-over')`);
+    const overUi = JSON.parse(await ev(`JSON.stringify({num:(document.querySelector('#cat-doubao .ctx-num')||{}).textContent, ctxText:(document.querySelector('#cat-doubao .ctx-block')||{}).textContent, truth:(document.querySelector('#cat-doubao .ctx-truth')||{}).textContent, statN:document.querySelectorAll('#cat-doubao .ctx-foot .stat-n').length, hint:(document.querySelector('#cat-doubao .ctx-foot')||{}).textContent})`) || '{}');
+    check('上下文超窗渲染实测（合成快照）：显示「≈ ≥300.0K / 300.0K · 估算超窗」，无 100% / 截断计数 / 截平文案，真值位标未缓存，统计数字 2 个',
+      overRendered && /≈\s*≥300\.0K\s*\/\s*300\.0K\s*·\s*估算超窗/.test(overUi.num || '') && !/100(\.0)?%/.test(overUi.ctxText || '') &&
+      !/次截断|估算触顶|截平/.test(overUi.ctxText || '') && /未缓存/.test(overUi.truth || '') && overUi.statN === 2 && /499\.0K/.test(overUi.hint || ''),
+      `num=${(overUi.num || '').replace(/\s+/g, ' ')} · statN=${overUi.statN}`);
+    await ev(`localStorage.setItem('__selftest_ctx_mode','truth')`);
+    await send('Page.navigate', { url: `${BASE}/` });
+    const truthRendered = await waitFor(`!!document.querySelector('#cat-doubao .ctx-est-line')`);
+    const truthUi = JSON.parse(await ev(`JSON.stringify({num:(document.querySelector('#cat-doubao .ctx-num')||{}).textContent, est:(document.querySelector('#cat-doubao .ctx-est-line')||{}).textContent, block:(document.querySelector('#cat-doubao .ctx-block')||{}).textContent})`) || '{}');
+    check('上下文双轨渲染实测（合成真值 58.7K/300K）：真值切为主数字（无 ≈、19.6%），本地估算 11.4K/3.8% 降为参考行',
+      truthRendered && /58\.7K\s*\/\s*300\.0K\s*·\s*19\.6%/.test(truthUi.num || '') && !/≈/.test(truthUi.num || '') && /豆包实读/.test(truthUi.block || '') &&
+      /本地重建估算（参考，经验口径）：≈ 11\.4K \/ 300\.0K · 3\.8%/.test(truthUi.est || ''),
+      `num=${(truthUi.num || '').replace(/\s+/g, ' ')} · est=${(truthUi.est || '').replace(/\s+/g, ' ')}`);
+    if (ctxInject && ctxInject.identifier) { try { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: ctxInject.identifier }); } catch {} }
+    await ev(`localStorage.removeItem('__selftest_ctx_mode')`);
+    await send('Page.navigate', { url: `${BASE}/` });
+    const bootedReal = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000 && !document.querySelector('#cat-doubao .ctx-est-line')`);
+    if (!bootedReal) throw new Error('恢复真实快照页面失败');
+    // Cache reference TTL controls: click preset 120s and intercept POST without mutating the production config.
+    const cacheUi = JSON.parse(await ev(`(async function(){
+      var orig = window.fetch, got = null;
+      var ttl0 = document.querySelector('[data-cache-ttl]'), warn0 = document.querySelector('[data-cache-warn]');
+      var before = { ttl: ttl0 && ttl0.value, warn: warn0 && warn0.value, presets: [...document.querySelectorAll('[data-action="cache-ttl-preset"]')].map(b => b.getAttribute('data-ttl')) };
+      window.fetch = function(url, opts){
+        if (String(url).indexOf('/api/cache/config') === 0 && opts && opts.method === 'POST') {
+          got = JSON.parse(opts.body);
+          var fake = { state:'warm', label:'温', ageSec:42, remainingSec:138, ttlSec:got.ttlSec, warnBeforeSec:got.warnBeforeSec, ttlSource:'config-experience', pct:0.77, enabled:true, autoKeepWarm:false, configured:false, cooldownSec:60, maxPerSession:3, warmCount:0, lastWarmAt:null, lastWarmResult:null, warming:false, command:'', lastActivityAt:Date.now()-42000, note:'本地估算：参考 TTL 为本地可调经验值（非豆包服务端 TTL）' };
+          return Promise.resolve({ ok: true, status: 200, json: function(){ return Promise.resolve({ ok: true, cacheWatch: fake }); } });
+        }
+        return orig.apply(this, arguments);
+      };
+      try {
+        var btn = document.querySelector('[data-action="cache-ttl-preset"][data-ttl="120"]');
+        if (btn) btn.click();
+        await new Promise(r => setTimeout(r, 180));
+        var ttl1 = document.querySelector('[data-cache-ttl]');
+        var card = document.querySelector('.cache-card');
+        return JSON.stringify({ before: before, got: got || {}, afterTtl: ttl1 && ttl1.value, cardText: card && card.textContent, toast: document.querySelector('#toast').textContent, ver: (document.querySelector('#verTag') || {}).textContent || '', foot: (document.querySelector('footer.foot') || {}).textContent || '' });
+      } finally { window.fetch = orig; }
+    })()`) || '{}');
+    check('热缓存参考 TTL 面板实测：输入/预设齐全；点击 120s 预设拦截到 POST {ttlSec:120,warnBeforeSec:30} 并回填 UI 与口径文案',
+      /^\d+$/.test(String(cacheUi.before?.ttl || '')) && Number(cacheUi.before?.ttl) >= 15 && Number(cacheUi.before?.warn) >= 5 &&
+      JSON.stringify(cacheUi.before?.presets) === JSON.stringify(['60', '120', '180', '300']) &&
+      cacheUi.got?.ttlSec === 120 && cacheUi.got?.warnBeforeSec === 30 && cacheUi.afterTtl === '120' &&
+      /参考 TTL 120s（经验值，可调）/.test(cacheUi.cardText || '') && /参考预警提前 30s/.test(cacheUi.cardText || '') && /参考热窗已更新/.test(cacheUi.toast || '') &&
+      cacheUi.ver === 'V0.1' && /V0\.1/.test(cacheUi.foot || ''),
+      `before=${cacheUi.before?.ttl}/${cacheUi.before?.warn}s → got=${cacheUi.got?.ttlSec}/${cacheUi.got?.warnBeforeSec}s afterInput=${cacheUi.afterTtl} ver=${cacheUi.ver} toast=${shortText(cacheUi.toast || '', 34)}`);
+    await sleep(1300); // next real poll restores live cacheWatch
+    const click = (id) => ev(`document.querySelector('[data-cat-toggle="${id}"]').click()`);
+    await click('project');
+    const projLoaded = await waitFor(`document.querySelector('#cat-project').textContent.includes('Git 状态')`);
+    check('交互：点击工程栏 → 展开后才采集并渲染 Git 状态 / 进程（未配置 repo 时显示未配置提示）',
+      projLoaded && await ev(`document.querySelector('#cat-project').classList.contains('open') && (!!document.querySelector('#cat-project').textContent.match(/改动|工作区干净/) || document.querySelector('#cat-project').textContent.includes('未配置监测仓库'))`));
+    await click('project'); await sleep(2500);
+    const projCleared = await ev(`document.querySelector('#cat-project .cat-inner').innerHTML.length === 0`);
+    check('交互：折叠工程栏后停止采集并清空已渲染内容（懒加载）', projCleared);
+    await click('models');
+    const modelsLoaded = await waitFor(`!!document.querySelector('#cat-models .fresh') && !!document.querySelector('#cat-models .sample-box') && !!document.querySelector('#cat-models .m-item.is-current')`);
+    const modelsInfo = await ev(`JSON.stringify({fresh:document.querySelector('#cat-models .fresh').textContent.replace(/\\s+/g,' '),sample:document.querySelector('#cat-models .sample-box').textContent.replace(/\\s+/g,' '),fams:document.querySelectorAll('#cat-models details.fam').length,btn:!!document.querySelector('#cat-models [data-action="catalog-refresh"]')})`);
+    const mInfo = JSON.parse(modelsInfo || '{}');
+    check('交互：点击模型栏 → 展开后读取目录（实时解析 + 来源签名 + 刷新时间 + 刷新按钮 + 8 家族）',
+      modelsLoaded && mInfo.btn && /实时解析 · live/.test(mInfo.fresh || '') && /来源：/.test(mInfo.fresh || '') && /最近刷新：/.test(mInfo.fresh || '') &&
+      /来源签名/.test(mInfo.fresh || '') && /TTL 300s/.test(mInfo.fresh || '') && /数据文件：/.test(mInfo.fresh || '') &&
+      /解析器自检：结构校验通过：menu_item_list \d+ 项 → \d+ 模型 \/ \d+ 模式/.test(mInfo.fresh || '') && mInfo.fams === 8,
+      shortText(mInfo.fresh || '', 120));
+    check('交互：模型卡展示真实模型采样对照（标称「1214 更新 0.01x」 vs 实际键 person-…-261017 · 1017，标称≠采样）',
+      /菜单标称 ≠ 真实采样/.test(mInfo.sample || '') && /1214 更新 0\.01x/.test(mInfo.sample || '') && /person-deepseek-v4-1-flash-261017/.test(mInfo.sample || '') &&
+      /声明 1214 ≠ 实际 1017/.test(mInfo.sample || '') && /以真实采样为准/.test(mInfo.sample || ''),
+      shortText(mInfo.sample || '', 110));
+    // real click on refresh button
+    await ev(`document.querySelector('#cat-models [data-action="catalog-refresh"]').click()`);
+    const refreshToasted = await waitFor(`(function(){var t=document.querySelector('#toast');return !!t && !t.hidden && /模型目录|签名未变/.test(t.textContent);})()`, 10000);
+    const refreshState = await ev(`JSON.stringify({toast:document.querySelector('#toast').textContent,btn:document.querySelector('#cat-models [data-action="catalog-refresh"]')?.textContent||''})`);
+    const rsState = JSON.parse(refreshState || '{}');
+    check('交互：点击「刷新目录」按钮 → 调用 POST /api/catalog/refresh 并提示结果，按钮恢复可用',
+      refreshToasted && /刷新目录/.test(rsState.btn) && /(模型目录已刷新|来源签名未变)/.test(rsState.toast), shortText(rsState.toast || '', 80));
+    // details[data-keep] retention across ticks
+    await ev(`document.querySelector('#cat-models details.fam[data-family="DeepSeek"]').open = true; 'ok'`);
+    await ev(`document.querySelector('#cat-doubao details.hero-more').open = true; 'ok'`);
+    await sleep(1600);
+    const kept = await ev(`JSON.stringify({fam:document.querySelector('#cat-models details.fam[data-family="DeepSeek"]').open,hero:document.querySelector('#cat-doubao details.hero-more').open})`);
+    check('交互：折叠明细（家族 / 首卡细节）在 1s 轮询重绘后保持展开（details[data-keep]）', kept === JSON.stringify({ fam: true, hero: true }), kept);
+    await click('models'); await sleep(800);
+    await click('core');
+    const coreLoaded = await waitFor(`document.querySelector('#cat-core .cat-inner').innerHTML.length > 600`);
+    check('交互：点击硬件栏 → 展开后才采集 CPU / 内存 / 磁盘 / GPU',
+      coreLoaded && await ev(`document.querySelector('#cat-core').classList.contains('open') && document.querySelector('#cat-core').textContent.includes('内存') && document.querySelector('#cat-core').textContent.includes('磁盘')`));
+    await click('core'); await sleep(800);
+    await click('doubao');
+    const closed = await ev(`!document.querySelector('#cat-doubao').classList.contains('open') && document.querySelector('#cat-doubao .cat-head').getAttribute('aria-expanded') === 'false' && document.querySelector('#cat-doubao .cat-summary').textContent.includes('上下文') && document.querySelector('#cat-doubao .cat-inner').innerHTML.length === 0`);
+    await click('doubao'); await sleep(700);
+    const reopened = await ev(`document.querySelector('#cat-doubao').classList.contains('open') && document.querySelector('#cat-doubao .cat-head').getAttribute('aria-expanded') === 'true' && document.querySelectorAll('#cat-doubao .db-hero').length === 1 && document.querySelector('#cat-doubao .cat-summary').textContent.includes('热缓存')`);
+    check('交互：豆包首栏也可点击收起/再展开，收起后摘要仍在（摘要无思考强度）', closed && reopened);
+
+    // ---- Sampling-rate control: pill popover, presets / free input, persistence, cadence, background pause
+    const pillDefault = await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,popHidden:document.querySelector('#ratePop').hidden})`);
+    check('采样频率：顶部胶囊默认显示「实时 · 1s」且频率面板默认收起', pillDefault === JSON.stringify({ text: '实时 · 1s', popHidden: true }), pillDefault);
+    await ev(`document.querySelector('#livePill').click()`);
+    const popOpen = await ev(`JSON.stringify({hidden:document.querySelector('#ratePop').hidden,presets:[...document.querySelectorAll('#ratePresets .rate-preset')].map(b=>b.textContent),now:document.querySelector('#rateNow').textContent,expanded:document.querySelector('#livePill').getAttribute('aria-expanded')})`);
+    const po = JSON.parse(popOpen || '{}');
+    check('采样频率：点击胶囊打开面板（5 个预设 + 自定义输入 + 应用按钮 + 当前频率提示 + 资源统计）',
+      po.hidden === false && (po.presets || []).length === 5 && (po.presets || [])[0].includes('1s') && po.now === '每 1s' && po.expanded === 'true' &&
+      await ev(`!!document.querySelector('#rateCustom') && !!document.querySelector('#rateApply') && /上次快照|尚无请求统计/.test(document.querySelector('#rateStat').textContent)`),
+      (po.presets || []).join(' / '));
+    await ev(`document.querySelector('#ratePresets [data-ms="2000"]').click()`);
+    const after2s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,active:(document.querySelector('#ratePresets .active')||{}).textContent||'',toast:document.querySelector('#toast').textContent})`) || '{}');
+    check('采样频率：点击预设「2s」→ 胶囊变「轮询 · 2s」、prefs.rateMs=2000、active 高亮、toast 反馈',
+      after2s.text === '轮询 · 2s' && after2s.prefs === 2000 && after2s.active === '2s' && /快照刷新频率已设为 2s \/ 次/.test(after2s.toast || ''), JSON.stringify(after2s));
+    await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='3';document.querySelector('#rateApply').click();return 'ok';})()`);
+    const after3s = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,now:document.querySelector('#rateNow').textContent})`) || '{}');
+    await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='0.1';document.querySelector('#rateApply').click();return 'ok';})()`);
+    const bad1 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
+    await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='9999';document.querySelector('#rateApply').click();return 'ok';})()`);
+    const bad2 = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,prefs:JSON.parse(localStorage.getItem('doubaoMonitor.prefs.v6')||'{}').rateMs,toast:document.querySelector('#toast').textContent})`) || '{}');
+    check('采样频率：自由填写 3 秒生效并持久化；0.1 / 9999 越界被拒绝（频率与 prefs 不变，提示 0.5–3600 秒）',
+      after3s.text === '轮询 · 3s' && after3s.prefs === 3000 && after3s.now === '每 3s' &&
+      bad1.text === '轮询 · 3s' && bad1.prefs === 3000 && /0\.5–3600/.test(bad1.toast || '') &&
+      bad2.text === '轮询 · 3s' && bad2.prefs === 3000 && /0\.5–3600/.test(bad2.toast || ''),
+      JSON.stringify({ after3s, bad1, bad2 }));
+    await ev(`(function(){window.__mon = window.__mon || {list:[]}; window.__mon.list = []; if(!window.__mon.wrapped){window.__mon.orig = window.fetch; window.fetch = function(u,o){ try{ if(String(u).indexOf('/api/snapshot')>=0) window.__mon.list.push(Date.now()); }catch(e){} return window.__mon.orig.apply(this, arguments); }; window.__mon.wrapped = true;} return 'ok';})()`);
+    await ev(`window.__mon.list = []; 'ok'`);
+    await sleep(3400);
+    const cnt3s = await ev(`window.__mon.list.length`);
+    await ev(`(function(){var i=document.querySelector('#rateCustom');i.value='1';document.querySelector('#rateApply').click();window.__mon.list=[];return 'ok';})()`);
+    await sleep(3400);
+    const cnt1s = await ev(`window.__mon.list.length`);
+    check('采样频率实测节流：3s 档 3.4s 内仅 1 次 /api/snapshot 请求；切回 1s 档 3.4s 内 3 次（setTimeout 串行，无重叠请求）',
+      cnt3s === 1 && cnt1s >= 3 && cnt1s <= 4, `3s档=${cnt3s} 次 · 1s档=${cnt1s} 次`);
+    await ev(`document.body.click()`);
+    const closedOutside = await ev(`document.querySelector('#ratePop').hidden && document.querySelector('#livePill').getAttribute('aria-expanded') === 'false'`);
+    await ev(`document.querySelector('#livePill').click()`);
+    const reopenedPop = await ev(`!document.querySelector('#ratePop').hidden`);
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+    const escClosed = await ev(`document.querySelector('#ratePop').hidden`);
+    check('采样频率：点击面板外或按 Esc 都会收起面板', closedOutside && reopenedPop && escClosed, `outside=${closedOutside} esc=${escClosed}`);
+    // Simulate the tab going to the background (override visibility getter + fire visibilitychange)
+    await ev(`window.__mon.list = []; Object.defineProperty(document,'hidden',{configurable:true,get:function(){return true;}}); document.dispatchEvent(new Event('visibilitychange')); 'ok'`);
+    await sleep(2300);
+    const pausedState = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,paused:document.querySelector('#livePill').classList.contains('paused'),count:window.__mon.list.length})`) || '{}');
+    await ev(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); 'ok'`);
+    await sleep(1500);
+    const resumedState = JSON.parse(await ev(`JSON.stringify({text:document.querySelector('#liveText').textContent,paused:document.querySelector('#livePill').classList.contains('paused'),count:window.__mon.list.length})`) || '{}');
+    check('后台暂停：页面隐藏时胶囊显示「后台暂停」且 2.3s 内 0 次快照请求；切回后恢复「实时 · 1s」并立即补一次刷新（≥1 次请求）',
+      pausedState.text === '后台暂停' && pausedState.paused === true && pausedState.count === 0 &&
+      resumedState.text === '实时 · 1s' && resumedState.paused === false && resumedState.count >= 1,
+      `paused=${JSON.stringify(pausedState)} resumed=${JSON.stringify(resumedState)}`);
+    await ev(`(function(){ if(window.__mon && window.__mon.wrapped){ window.fetch = window.__mon.orig; window.__mon.wrapped = false; } return 'ok'; })()`);
+
+    // Wide layout: all four categories opened
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1400, deviceScaleFactor: 1, mobile: false });
+    await click('project'); await click('models'); await click('core');
+    const allLoaded = await waitFor(`document.querySelector('#cat-core .cat-inner').innerHTML.length > 600 && !!document.querySelector('#cat-models .fresh') && document.querySelector('#cat-project .cat-inner').innerHTML.length > 300`);
+    await sleep(900);
+    const wide = JSON.parse(await ev(`JSON.stringify({innerW:innerWidth,scrollW:document.documentElement.scrollWidth,open:document.querySelectorAll('.cat.open').length,emptyBodies:[...document.querySelectorAll('.cat.open .cat-inner')].filter(e=>e.innerHTML.length===0).length})`) || '{}');
+    await shot(shotWide);
+    check('宽版 1280：四栏全展开、无横向溢出、无空内容栏（截图已保存）',
+      allLoaded && wide.innerW === 1280 && wide.scrollW <= 1281 && wide.open === 4 && wide.emptyBodies === 0,
+      `scrollW=${wide.scrollW} open=${wide.open} shot=${path.basename(shotWide)}`);
+
+    // Narrow layout 390: real reload, prefs keep all four open
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+    await send('Page.navigate', { url: `${BASE}/` });
+    const narrowLoaded = await waitFor(`document.querySelectorAll('.cat.open .cat-inner').length === 4 && [...document.querySelectorAll('.cat.open .cat-inner')].every(e=>e.innerHTML.length>200)`, 15000);
+    await sleep(1200);
+    const narrow = JSON.parse(await ev(`JSON.stringify({innerW:innerWidth,scrollW:document.documentElement.scrollWidth,kpiCols:getComputedStyle(document.querySelector('#cat-doubao .kpis')).gridTemplateColumns.split(' ').length,usageCols:getComputedStyle(document.querySelector('#cat-doubao .usage-grid')).gridTemplateColumns.split(' ').length,tiles:document.querySelectorAll('#cat-doubao .kpis .tile').length,ctxFont:parseFloat(getComputedStyle(document.querySelector('#cat-doubao .ctx-num')).fontSize)})`) || '{}');
+    await shot(shotNarrow);
+    check('窄版 390：四栏展开无横向溢出，3 个 KPI 同排、用量网格单列、上下文数字自适应（截图已保存）',
+      narrowLoaded && narrow.innerW === 390 && narrow.scrollW <= 391 && narrow.kpiCols === 3 && narrow.tiles === 3 && narrow.usageCols === 1 && narrow.ctxFont >= 28,
+      `scrollW=${narrow.scrollW} kpiCols=${narrow.kpiCols} usageCols=${narrow.usageCols} ctxFont=${narrow.ctxFont}px shot=${path.basename(shotNarrow)}`);
+    ws.close();
+  } catch (e) {
+    check('交互：CDP 点击测试执行', false, String(e?.stack || e));
+  } finally {
+    if (ch && !ch.killed) { try { ch.kill(); } catch {} }
+    await sleep(250);
+    try { fs.rmSync(tmpUi, { recursive: true, force: true }); } catch {}
+  }
+} else {
+  console.log('INFO  未找到 headless Chromium，跳过 DOM 渲染检查');
+}
+
+// ---------------------------------------------------------------- 8. Isolated server A: fixtures
+section('隔离实例 A：目录夹具 / 思考强度 / 额度事件去重与增量 / 目录保鲜与失败降级 / 上下文重建 / 热缓存保温');
+const CID = 'fixture-conv-A';
+const OTHER = 'fixture-conv-OTHER';
+const FX_MODELS = [
+  { key: 'person-deepseek-v4-1-flash-261017', name: 'DeepSeek V4.1 Flash', window: 500, tags: ['1214 更新 0.01x'] },
+  { key: 'person-kimi-k3-2-flash', name: 'Kimi K3.2 Flash', window: 1000, tags: ['0.08x'] },
+  { key: 'person-test-huge-260101', name: 'Test Huge', window: 100, tags: ['0.05x'] },
+];
+function buildMenuFixture(list) {
+  const efforts = [{ level: 3, name: '低' }, { level: 4, name: '中' }, { level: 5, name: '高' }, { level: 6, name: '极高' }, { level: 7, name: '最高' }];
+  const items = list.map((m, i) => ({
+    item_id: 100 + i, menu_type: 10001, model_item_key: m.key, name: m.name, agent_mode: 1,
+    tag_list: (m.tags || []).map((text) => ({ text })),
+    model_extra_params: { total_window_size: m.window, memory_profile: 'test_' + m.window },
+    reasoning_effort_config: { default_level: 5, option_list: efforts },
+    conversation_mode_list: ['office', 'creation'],
+  }));
+  items.push({ item_id: 1, menu_type: 1, model_item_key: '0', name: '快速', agent_mode: 2, reasoning_effort_config: { default_level: 3, option_list: efforts.slice(0, 3) }, conversation_mode_list: ['office'] });
+  items.push({ item_id: 2, menu_type: 1, model_item_key: '3', name: '专家', agent_mode: 2, reasoning_effort_config: { default_level: 5, option_list: efforts }, conversation_mode_list: ['office'] });
+  return { state: { modeSelectData: { defaultModeSelectValue: list[0].key, modeSelectConfig: { menu_item_list: items } } } };
+}
+const usageLogLine = ({ recv, msgId, convId, usage, modelData }) => {
+  const after = { commerce_usage_data_v1: JSON.stringify(usage) };
+  if (modelData) after.commerce_model_data_v1 = JSON.stringify(modelData);
+  return `[1:2:1229/015129.653:INFO:FRONTEND(0)] [doubao]  "Event: agent_runtime_chat_cmd_delivery ` +
+    JSON.stringify({ phase: 'payload_extracted', channel: 'chat_long_link', receivedAtMs: recv, update_message_attr_notify: { message_id: msgId, conv_id: convId, conversation_type: 3, after } }) +
+    `", source: chat_long_link (0)`;
+};
+const simpleUsage = (total, label, text) => ({
+  summary: { label: total === 0 ? '免费' : '消耗', value: String(total) },
+  items: [{ label, value: String(total) }],
+  full_text: text,
+  compact_title: '额度消耗',
+  compact_items: [{ label: '', value: String(total), value_type: total === 0 ? 'deminimis' : 'absolute' }],
+  compact_display_mode: 'full_text', compact_full_text: `额度消耗 ${total}`,
+});
+const sendLine = ({ ts, effort, model, key, cid, event }) => `info: {"eventName":"${event || 'message_send'}","meta":{"conversation_id":"${cid}","query_send_timestamp":${ts},"reasoning_effort":"${effort}","model_name":"${model}","model_item_key":"${key}","mode_type":"work_task","page_role":"mainagent"}}`;
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'local-session-monitor-selftest-'));
+let child = null;
+try {
+  fs.copyFileSync(path.join(__dirname, 'server.mjs'), path.join(tmp, 'server.mjs'));
+  fs.copyFileSync(path.join(__dirname, 'report.mjs'), path.join(tmp, 'report.mjs'));
+  fs.copyFileSync(path.join(__dirname, 'models.json'), path.join(tmp, 'models.json'));
+  fs.copyFileSync(path.join(__dirname, 'index.html'), path.join(tmp, 'index.html'));
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+  const port = await getFreePort();
+  cfg.port = port;
+  cfg.repo = path.join(tmp, 'repo');
+  cfg.catalog = { autoRefresh: true, refreshTtlSec: 1, sourceDir: '', fixtureFile: '' };
+  fs.mkdirSync(cfg.repo, { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify(cfg, null, 2));
+  const fixtureFile = path.join(tmp, 'menu-fixture.json');
+  fs.writeFileSync(fixtureFile, JSON.stringify(buildMenuFixture(FX_MODELS)));
+  const sessionsRoot = path.join(tmp, 'sessions');
+  const trajDir = path.join(sessionsRoot, CID, 'agents', 'selftest', 'system');
+  fs.mkdirSync(trajDir, { recursive: true });
+  const lines = [
+    { role: 'user', content: '请检查项目构建并生成一份详细报告，重点看模块结构与风险点。', image_link_list: ['https://example.invalid/screenshot.png'] },
+    { role: 'assistant', content: '好的，我先读取关键文件。', tool_calls: [{ id: 'call-read-1', type: 'function', function: { name: 'Read', arguments: '{"path":"src/main.ts","limit":200}' } }] },
+    { role: 'tool', tool_call_id: 'call-read-1', content: 'file content: '.repeat(200) },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'call-ps-1', type: 'function', function: { name: 'PowerShell', arguments: '{"command":"npm run build && npm run check --verbose"}' } }] },
+    { role: 'tool', tool_call_id: 'call-ps-1', content: 'build output log line\n'.repeat(260) },
+    { role: 'assistant', content: '检查完成，报告已生成，可继续查看详情。' },
+  ];
+  fs.writeFileSync(path.join(trajDir, 'trajectory.jsonl'), lines.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  const lsRoot = path.join(tmp, 'local-storage');
+  fs.mkdirSync(lsRoot, { recursive: true });
+  const selectModel = (file, key) => fs.writeFileSync(path.join(lsRoot, file), Buffer.from(`://doubao-launcher\x01\x06mode_select_value\x01\x06${key}\x1b\x00`, 'latin1'));
+  selectModel('000001.ldb', 'person-deepseek-v4-1-flash-261017');
+  const logRoot = path.join(tmp, 'frontend-log');
+  fs.mkdirSync(logRoot, { recursive: true });
+  const logFile = path.join(logRoot, 'saman_frontend_2026.1229.0.log');
+  const modelData = { items: [{ label: '调用', value: 'DeepSeek V4.1 Flash' }], tracking_params: { model_keys: ['deepseek-v4.1-flash'] }, model_names: ['DeepSeek V4.1 Flash'] };
+  fs.writeFileSync(logFile, [
+    sendLine({ ts: 1798470000000, effort: '4', model: 'DeepSeek V4.1 Flash', key: 'person-deepseek-v4-1-flash-261017', cid: CID }),
+    sendLine({ ts: 1798471000000, effort: '3', model: 'Kimi K3.2 Flash', key: 'person-kimi-k3-2-flash', cid: OTHER }),
+    sendLine({ ts: 1798473000000, effort: '7', model: 'DeepSeek V4.1 Flash', key: 'person-deepseek-v4-1-flash-261017', cid: CID, event: 'before_message_sending' }),
+    // 残缺发送事件（只有 model_item_key、缺 reasoning_effort；豆包线上实际出现过）→ 必须忽略，不能把思考强度冲成「档位 0」
+    'info: {"eventName":"before_message_sending","meta":{"conversation_id":"' + CID + '","query_send_timestamp":1798473900000,"model_item_key":"person-deepseek-v4-1-flash-261017","model_name":"DeepSeek V4.1 Flash"}}',
+    usageLogLine({ recv: 1798473100000, msgId: 'M1', convId: CID, usage: simpleUsage(4.28, '本轮消耗活动赠送', '本轮消耗活动赠送 4.28 点，调用模型DeepSeek V4.1 Flash') }),
+    usageLogLine({ recv: 1798473200000, msgId: 'M1', convId: CID, usage: simpleUsage(39.35, '本轮消耗活动赠送', '本轮消耗活动赠送 39.35 点，调用模型DeepSeek V4.1 Flash') }),
+    usageLogLine({ recv: 1798473300000, msgId: 'M2', convId: CID, usage: {
+      summary: { label: '消耗', value: '79.8' },
+      items: [{ label: '本轮消耗活动赠送 73.94、体验套餐 5.86' }],
+      full_text: '本轮消耗活动赠送 73.94 点、体验套餐 5.86 点', compact_title: '额度消耗',
+      compact_items: [{ label: '', value: '79.8', value_type: 'absolute' }], compact_display_mode: 'full_text', compact_full_text: '额度消耗 79.8',
+    } }),
+    usageLogLine({ recv: 1798473400000, msgId: 'M4', convId: CID, usage: simpleUsage(0, '每日免费创作额度', '本轮使用每日免费创作额度，不消耗额度') }),
+    usageLogLine({ recv: 1798473500000, msgId: 'M3', convId: CID, usage: simpleUsage(12.5, '本轮消耗付费额度', '本轮消耗付费额度 12.5 点，调用模型DeepSeek V4.1 Flash'), modelData }),
+    // 与线上一致：计费轮（M3）之后又来一条 0 点「已减免」免费轮（M6）——最新消息是免费轮，但「本轮真实消耗」应仍取最近计费轮
+    usageLogLine({ recv: 1798473550000, msgId: 'M6', convId: CID, usage: {
+      summary: { label: '免费', value: '' }, items: [{ label: '本轮消耗已减免', value: '' }], full_text: '本轮消耗免费',
+      compact_title: '额度消耗', compact_items: [{ label: '', value: '', value_type: 'deminimis' }], compact_display_mode: 'full_text', compact_full_text: '额度消耗',
+    }, modelData }),
+    usageLogLine({ recv: 1798473600000, msgId: 'M9', convId: OTHER, usage: simpleUsage(5, '本轮消耗活动赠送', '本轮消耗活动赠送 5 点') }),
+  ].join('\n') + '\n');
+  child = spawn(process.execPath, [path.join(tmp, 'server.mjs')], {
+    cwd: tmp, windowsHide: true, stdio: 'ignore',
+    env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: String(port), LOCAL_SESSION_MONITOR_REPO: cfg.repo, DOUBAO_SESSIONS_DIR: sessionsRoot,
+      DOUBAO_LOCAL_STORAGE_DIR: lsRoot, DOUBAO_FRONTEND_LOG_DIR: logRoot, DOUBAO_CATALOG_FIXTURE: fixtureFile },
+  });
+  const tBase = `http://127.0.0.1:${port}`;
+  let up = false;
+  for (let i = 0; i < 40; i++) {
+    await sleep(150);
+    try { const h = await fetchJson(`${tBase}/api/health`); if (h.status === 200) { up = true; break; } } catch {}
+  }
+  check('隔离服务 A 启动（目录夹具 + 日志夹具 + 轨迹夹具）', up, `port=${port} tmp=${path.basename(tmp)}`);
+
+  if (up) {
+    await sleep(700);
+    const modelSnap = await fetchJson(`${tBase}/api/snapshot?modules=models`);
+    const im = modelSnap.json?.doubao?.model || {};
+    const imCat = modelSnap.json?.models || {};
+    const imEffort = modelSnap.json?.doubao?.effort || {};
+    const imQuota = modelSnap.json?.doubao?.quota || {};
+    const imFr = imCat.meta?.freshness || {};
+    check('隔离实例：目录夹具经签名解析为 live（3 模型 / 2 模式，来源/签名/时间可用，非 bundled）',
+      (imCat.models || []).length === 3 && (imCat.modes || []).length === 2 && imCat.meta?.modelCount === 3 && imCat.meta?.modeCount === 2 &&
+      imFr.sourceKind === 'live' && imFr.stale === false && imFr.fixture === true && imFr.baseline === false && imFr.refreshedAt > 0 &&
+      /^[0-9a-f]{12}$/.test(imFr.sourceSig || '') && typeof imFr.lastDurationMs === 'number' && imFr.ttlSec === 1 && imFr.autoRefresh === true &&
+      (imCat.models || []).find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier === 0.08 &&
+      (imCat.models || []).find((m) => m.key === 'person-deepseek-v4-1-flash-261017')?.windowLabel === '500' && imCat.current?.effortLevels?.length === 5,
+      `source=${imFr.sourceKind} fixture=${imFr.fixture} sig=${imFr.sourceSig} refreshed=${imFr.refreshCount}`);
+    check('隔离实例：豆包模型从本地选择夹具实读并命中目录（窗口 500、默认思考 高）',
+      im.available === true && im.key === 'person-deepseek-v4-1-flash-261017' && im.label === 'DeepSeek V4.1 Flash' &&
+      imCat.matched === true && imCat.current?.windowLabel === '500' && im.catalog?.defaultEffort === '高' && im.catalog?.priceMultiplier === 0.01,
+      `${im.label} · ${im.key} · ${im.catalog?.windowLabel} · 倍率 ${im.catalog?.priceMultiplier}x`);
+    const imRs = modelSnap.json?.doubao?.realSample || {};
+    check('隔离实例：真实模型采样与菜单标称不一致被标出（1214 更新 0.01x vs 键后缀 1017）',
+      imRs.available === true && imRs.modelKey === 'person-deepseek-v4-1-flash-261017' && imRs.effortLevel === 7 &&
+      imRs.declaredVersion === '1214' && imRs.keyVersion === '1017' && imRs.mismatch === true &&
+      (imRs.catalogTags || []).includes('1214 更新 0.01x') && imCat.realSample?.mismatch === true,
+      `${imRs.declaredVersion} vs ${imRs.keyVersion} · tags=${JSON.stringify(imRs.catalogTags)}`);
+    check('隔离夹具思考强度：取最新一条完整发送（7→最高），忽略残缺事件（缺 reasoning_effort）与其他会话',
+      imEffort.available === true && imEffort.level === 7 && imEffort.label === '最高' && imEffort.isMax === true && imEffort.isDefault === false &&
+      imEffort.recentSends === 2 && imEffort.lastSent?.sentAt === 1798473000000 && imEffort.lastSent?.conversationId === CID && imEffort.stale === false && imEffort.fallbackToLatest === false,
+      `level=${imEffort.level} ${imEffort.label} sends=${imEffort.recentSends} sentAt=${imEffort.lastSent?.sentAt}`);
+    check('隔离夹具额度估算辅助：倍率 0.01x × 整会话可见 tokens，真实余额未缓存',
+      imQuota.priceMultiplier === 0.01 && imQuota.tokensEst === modelSnap.json?.doubao?.composition?.totalTokens &&
+      imQuota.weightedEst === Math.round(imQuota.tokensEst * 0.01) && imQuota.realQuotaAvailable === false && imQuota.lastSent?.effortName === '最高' &&
+      /非账单/.test(imQuota.note || ''),
+      `tokens=${imQuota.tokensEst} → ≈${imQuota.weightedEst} 单位（辅助）`);
+    const hf0 = await fetchJson(`${tBase}/api/handoff`);
+    check('进度摘要（当前选择 = 采样模型）：真实模型采样不一致（1214 vs 1017）写入摘要；「本轮真实消耗」取最近计费轮 M3 并单列其后的免费/已减免轮',
+      /真实模型采样（前端日志 before_message_sending 实读）：DeepSeek V4\.1 Flash · 键 person-deepseek-v4-1-flash-261017 · ⚠ 菜单标称「1214 更新」与实际采样键日期 1017 不一致/.test(hf0.json?.markdown || '') &&
+      /本轮真实消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：12\.5 点（付费额度 · DeepSeek V4\.1 Flash）/.test(hf0.json?.markdown || '') &&
+      /其后最新一条消息为免费\/减免 0 点（已减免 · 本轮消耗免费/.test(hf0.json?.markdown || '') &&
+      /本会话累计真实消耗（按消息去重）：131\.65 点 · 5 条消息（计费 3 \/ 免费或减免 2）/.test(hf0.json?.markdown || ''),
+      `len=${(hf0.json?.markdown || '').length}`);
+
+    // ---- usage fixture assertions (dedupe / multi-package / free / paid / other conv / latestCharged)
+    const u0 = modelSnap.json?.doubao?.usage || {};
+    const uc0 = u0.current || {};
+    const ub = uc0.byType || {};
+    const ut = Object.fromEntries((uc0.types || []).map((t) => [t.type, t]));
+    check('隔离夹具真实额度：同一 message_id 多次进度更新取最新去重（M1 4.28→39.35 只计一次）',
+      u0.available === true && u0.real === true && u0.estimated === false && u0.source === 'doubao-frontend-log-commerce' &&
+      uc0.convId === CID && uc0.messageCount === 5 && uc0.chargedCount === 3 && uc0.freeCount === 2 && uc0.unknownCount === 0 &&
+      uc0.total === 131.65 && ut.gift?.count === 2 && ut.gift?.amount === 113.29,
+      `本会话 ${uc0.total} 点 / ${uc0.messageCount} 条（计费 ${uc0.chargedCount} 免费 ${uc0.freeCount}）· M1 updates=${u0.latest?.updates}`);
+    check('隔离夹具真实额度：多套餐拆分 + 最新消息是 0 点「已减免」免费轮（M6）时，latest=M6 但 latestCharged 仍取最近计费轮 M3',
+      ub.gift === 113.29 && ub.trial === 5.86 && ub.paid === 12.5 && ub.dailyFree === 0 && ub.waived === 0 && ub.other === 0 &&
+      ut.trial?.count === 1 && ut.paid?.count === 1 && ut.dailyFree?.count === 1 && ub.waived === 0 &&
+      uc0.latest?.messageId === 'M6' && uc0.latest?.total === 0 && uc0.latest?.free === true && uc0.latest?.primaryType === 'waived' && uc0.latest?.primaryTypeLabel === '已减免' && uc0.latest?.fullText === '本轮消耗免费' &&
+      uc0.latestCharged?.messageId === 'M3' && uc0.latestCharged?.total === 12.5 && uc0.latestCharged?.free === false &&
+      uc0.latestCharged?.primaryType === 'paid' && uc0.latestCharged?.primaryTypeLabel === '付费额度' &&
+      (uc0.latestCharged?.modelKeys || []).includes('deepseek-v4.1-flash') && (uc0.latestCharged?.modelNames || []).includes('DeepSeek V4.1 Flash'),
+      `latest=${uc0.latest?.messageId} ${uc0.latest?.total} ${uc0.latest?.primaryTypeLabel} · latestCharged=${uc0.latestCharged?.messageId} ${uc0.latestCharged?.total} ${uc0.latestCharged?.primaryTypeLabel} · waived=${ub.waived}`);
+    check('隔离夹具真实额度：跨会话隔离 + 全日志最近一轮标 outsideCurrent + 覆盖统计与文件字节一致',
+      u0.latest?.convId === OTHER && u0.latest?.messageId === 'M9' && u0.latest?.total === 5 && u0.latest?.outsideCurrent === true &&
+      u0.coverage?.fileCount === 1 && u0.coverage?.files?.[0] === 'saman_frontend_2026.1229.0.log' && u0.coverage?.messageCount === 6 && u0.coverage?.eventUpdates === 7 &&
+      u0.coverage?.filesOnDisk === 1 && u0.coverage?.maxFiles >= 3 &&
+      u0.coverage?.firstAt === 1798473100000 && u0.coverage?.lastAt === 1798473600000 && u0.coverage?.scannedBytes === fs.statSync(logFile).size &&
+      u0.balance?.available === false && /未缓存/.test(u0.balance?.label || ''),
+      `allMsgs=${u0.coverage?.messageCount} updates=${u0.coverage?.eventUpdates} scanned=${u0.coverage?.scannedBytes}B filesOnDisk=${u0.coverage?.filesOnDisk}`);
+
+    // ---- incremental append: only appended bytes read, new message counted
+    const scannedBefore = u0.coverage?.scannedBytes || 0;
+    const append1 = usageLogLine({ recv: 1798473700000, msgId: 'M5', convId: CID, usage: simpleUsage(3, '本轮消耗付费额度', '本轮消耗付费额度 3 点'), modelData }) + '\n';
+    fs.appendFileSync(logFile, append1);
+    let u1 = null;
+    for (let i = 0; i < 20; i++) { await sleep(200); const r = await fetchJson(`${tBase}/api/snapshot`); u1 = r.json?.doubao?.usage || null; if (u1?.current?.messageCount === 6 && u1?.coverage?.eventUpdates === 8) break; }
+    const scannedDelta1 = (u1?.coverage?.scannedBytes || 0) - scannedBefore;
+    check('隔离夹具真实额度：追加计费消息 M5 后增量扫描（只读新增字节），latest 与 latestCharged 同步指向 M5',
+      u1?.current?.messageCount === 6 && u1?.current?.chargedCount === 4 && u1?.current?.freeCount === 2 && u1?.current?.total === 134.65 && u1?.current?.byType?.paid === 15.5 &&
+      u1?.current?.latest?.messageId === 'M5' && u1?.current?.latest?.total === 3 && u1?.current?.latest?.updates === 1 && u1?.current?.latest?.modelNames?.[0] === 'DeepSeek V4.1 Flash' &&
+      u1?.current?.latestCharged?.messageId === 'M5' && u1?.current?.latestCharged?.total === 3 &&
+      u1?.latest?.convId === CID && u1?.latest?.outsideCurrent === false && u1?.coverage?.eventUpdates === 8 &&
+      scannedDelta1 === Buffer.byteLength(append1) && u1?.coverage?.scannedBytes === scannedBefore + Buffer.byteLength(append1),
+      `delta=${scannedDelta1}B 追加=${Buffer.byteLength(append1)}B · total=${u1?.current?.total} · latest=${u1?.current?.latest?.messageId} · latestCharged=${u1?.current?.latestCharged?.messageId}`);
+    const append2 = usageLogLine({ recv: 1798473699000, msgId: 'M5', convId: CID, usage: simpleUsage(99, '本轮消耗付费额度', '过期更新（乱序）') }) + '\n';
+    fs.appendFileSync(logFile, append2);
+    await sleep(1400);
+    const u2 = (await fetchJson(`${tBase}/api/snapshot`)).json?.doubao?.usage || {};
+    check('隔离夹具真实额度：同一 message_id 的乱序旧更新（recv 更早）被忽略，不回退数值也不重复计数',
+      u2.current?.latest?.total === 3 && u2.current?.total === 134.65 && u2.coverage?.eventUpdates === 8 && u2.current?.messageCount === 6,
+      `latest.total=${u2.current?.latest?.total} events=${u2.coverage?.eventUpdates}`);
+
+    // ---- catalog freshness: unchanged reuse / signature change auto-refresh / force / failure keeps stale / recover
+    const rfcInit = imFr.refreshCount;
+    const reuse1 = await postJson(`${tBase}/api/catalog/refresh`, {});
+    check('目录保鲜：签名未变时手动刷新直接复用（reused:true，不重读不重建，刷新次数不变）',
+      reuse1.status === 200 && reuse1.json?.ok === true && reuse1.json?.reused === true && reuse1.json?.changed === false && reuse1.json?.freshness?.refreshCount === rfcInit,
+      `reused · 刷新次数 ${reuse1.json?.freshness?.refreshCount}`);
+    await sleep(120);
+    const fxMod = FX_MODELS.map((m) => (m.key === 'person-kimi-k3-2-flash' ? { ...m, tags: ['0.15x'] } : m)).concat([{ key: 'person-test-new-260102', name: 'Test New', window: 800, tags: ['0.05x'] }]);
+    fs.writeFileSync(fixtureFile, JSON.stringify(buildMenuFixture(fxMod)));
+    const sigBefore = reuse1.json?.freshness?.sourceSig;
+    let auto = null;
+    for (let i = 0; i < 25; i++) { await sleep(200); const r = await fetchJson(`${tBase}/api/snapshot?modules=models`); auto = r.json; if ((r.json?.models?.models || []).length === 4) break; }
+    const autoFr = auto?.models?.meta?.freshness || {};
+    check('目录保鲜：夹具变更（新增模型 + Kimi 倍率 0.08x→0.15x）→ 签名变化触发自动刷新，目录与倍率更新',
+      (auto?.models?.models || []).length === 4 && auto?.models?.modes?.length === 2 &&
+      auto?.models?.models?.find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier === 0.15 &&
+      auto?.models?.models?.find((m) => m.key === 'person-test-new-260102')?.window === 800 &&
+      autoFr.sourceSig !== sigBefore && autoFr.refreshCount === rfcInit + 1 && autoFr.stale === false && autoFr.lastDurationMs >= 0,
+      `签名 ${sigBefore} → ${autoFr.sourceSig} · 模型 ${auto?.models?.models?.length} · Kimi=${auto?.models?.models?.find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier}x · 刷新次数 ${autoFr.refreshCount}`);
+    const forced = await postJson(`${tBase}/api/catalog/refresh`, { force: true });
+    check('目录保鲜：force 手动刷新强制重读（同一签名也重建），刷新次数 +1、时长记录',
+      forced.json?.ok === true && forced.json?.changed === true && forced.json?.reused === false && forced.json?.freshness?.refreshCount === rfcInit + 2 &&
+      typeof forced.json?.freshness?.lastDurationMs === 'number' && forced.json?.freshness?.sourceSig === autoFr.sourceSig,
+      `force ok · 刷新次数 ${forced.json?.freshness?.refreshCount} · ${forced.json?.freshness?.lastDurationMs}ms`);
+    await sleep(120);
+    fs.writeFileSync(fixtureFile, JSON.stringify({ state: { modeSelectData: { modeSelectConfig: { menu_item_list: [{ foo: 1 }, { bar: 2 }] } } } }));
+    const shape = await postJson(`${tBase}/api/catalog/refresh`, {});
+    const shapeModels = shape.json?.models || {};
+    check('解析器结构校验：合法 JSON 但条目缺键（结构不符）→ ok:false、错误含结构校验与更新解析器提示、保留上次有效目录（4 模型 / Kimi 0.15x）并标 stale',
+      shape.status === 200 && shape.json?.ok === false && shape.json?.stale === true &&
+      /结构校验失败/.test(shape.json?.error || '') && /更新解析器/.test(shape.json?.error || '') && /menu_item_list 共 2 项/.test(shape.json?.error || '') &&
+      shapeModels.meta?.freshness?.stale === true && shapeModels.meta?.freshness?.staleReason === shape.json?.error &&
+      /结构校验通过/.test(shapeModels.meta?.freshness?.parseNote || '') && shape.json?.freshness?.refreshCount === rfcInit + 2 &&
+      (shapeModels.models || []).length === 4 && shapeModels.models.find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier === 0.15,
+      `error=${shortText(String(shape.json?.error || ''), 70)} · 保留 ${shapeModels.models?.length} 个模型`);
+    await sleep(120);
+    fs.writeFileSync(fixtureFile, JSON.stringify({ state: { modeSelectData: { modeSelectConfig: { menu_item_list: [{ item_id: 1, menu_type: 10001, model_item_key: 'ghost-260101', name: 'Ghost' }] } } } }));
+    const shape2 = await postJson(`${tBase}/api/catalog/refresh`, {});
+    check('解析器结构校验：有键但全部缺窗口/思考档位字段 → 判定结构校验失败并保留上次有效目录',
+      shape2.json?.ok === false && shape2.json?.stale === true && /结构校验失败/.test(shape2.json?.error || '') && /更新解析器/.test(shape2.json?.error || '') &&
+      (shape2.json?.models?.models || []).length === 4 && shape2.json?.freshness?.refreshCount === rfcInit + 2,
+      `error=${shortText(String(shape2.json?.error || ''), 70)} · 保留 ${shape2.json?.models?.models?.length} 个模型`);
+    await sleep(120);
+    fs.writeFileSync(fixtureFile, '{bad json');
+    const bad = await postJson(`${tBase}/api/catalog/refresh`, {});
+    const badModels = bad.json?.models || {};
+    check('目录保鲜失败降级：夹具损坏 → ok:false、stale:true、保留上次有效目录（4 模型 / Kimi 0.15x）并记录原因',
+      bad.status === 200 && bad.json?.ok === false && bad.json?.stale === true && !!bad.json?.error &&
+      badModels.meta?.freshness?.stale === true && /JSON|Unexpected|position|token/i.test(bad.json?.error || '') &&
+      badModels.meta?.freshness?.staleReason === bad.json?.error && badModels.meta?.freshness?.baseline === false &&
+      (badModels.models || []).length === 4 && badModels.models.find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier === 0.15,
+      `error=${shortText(String(bad.json?.error || ''), 60)} · 模型仍为 ${badModels.models?.length} 个`);
+    const afterBad = (await fetchJson(`${tBase}/api/snapshot?modules=models`)).json?.models || {};
+    check('目录保鲜失败后：后续快照仍展示保留的目录并保持 stale 标，不伪造刷新时间/实时性',
+      afterBad.meta?.freshness?.stale === true && afterBad.meta?.freshness?.sourceKind === 'live' && (afterBad.models || []).length === 4 &&
+      afterBad.meta?.freshness?.lastError === bad.json?.error && afterBad.meta?.freshness?.sourceDetail?.includes('menu-fixture.json') &&
+      /结构校验通过/.test(afterBad.meta?.freshness?.parseNote || ''),
+      `stale=${afterBad.meta?.freshness?.stale} · lastError=${shortText(String(afterBad.meta?.freshness?.lastError || ''), 40)}`);
+    await sleep(120);
+    const fxFix = fxMod.map((m) => (m.key === 'person-kimi-k3-2-flash' ? { ...m, tags: ['0.02x'] } : m));
+    fs.writeFileSync(fixtureFile, JSON.stringify(buildMenuFixture(fxFix)));
+    const fixed = await postJson(`${tBase}/api/catalog/refresh`, {});
+    check('目录保鲜恢复：夹具修复（Kimi 0.02x）→ 刷新成功、stale 解除、倍率与刷新时间更新',
+      fixed.json?.ok === true && fixed.json?.changed === true && fixed.json?.stale !== true &&
+      fixed.json?.freshness?.stale === false && fixed.json?.freshness?.lastError === null && fixed.json?.freshness?.refreshCount === rfcInit + 3 &&
+      /结构校验通过：menu_item_list 6 项 → 4 模型 \/ 2 模式/.test(fixed.json?.freshness?.parseNote || '') &&
+      fixed.json?.models?.models?.find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier === 0.02 &&
+      fixed.json?.freshness?.refreshedAt >= forced.json?.freshness?.refreshedAt,
+      `Kimi=${fixed.json?.models?.models?.find((m) => m.key === 'person-kimi-k3-2-flash')?.priceMultiplier}x · 刷新次数 ${fixed.json?.freshness?.refreshCount}`);
+
+    // ---- switch model to Kimi
+    selectModel('000002.log', 'person-kimi-k3-2-flash');
+    let switched = null, switchedModels = null, switchedEffort = null;
+    for (let i = 0; i < 16; i++) {
+      await sleep(250);
+      const r = await fetchJson(`${tBase}/api/snapshot?modules=models`);
+      switched = r.json?.doubao?.model || null; switchedModels = r.json?.models || null; switchedEffort = r.json?.doubao?.effort || null;
+      if (switched?.key === 'person-kimi-k3-2-flash') break;
+    }
+    check('切换豆包模型后无需重启即可更新目录命中（Kimi K3.2 Flash · 窗口 1k），并标记旧发送思考强度待确认',
+      switched?.key === 'person-kimi-k3-2-flash' && switched?.label === 'Kimi K3.2 Flash' &&
+      switchedModels?.current?.family === 'Kimi' && switchedModels?.current?.windowLabel === '1k' && switchedModels?.current?.priceMultiplier === 0.02 &&
+      (switchedModels?.models || []).filter((m) => m.isCurrent).length === 1 &&
+      switchedEffort?.available === true && switchedEffort?.stale === true && switchedEffort?.label === '最高' &&
+      switchedModels?.realSample?.modelKey === 'person-deepseek-v4-1-flash-261017' && switchedModels?.realSample?.sameModel === false &&
+      switchedModels?.realSample?.comparable === false && switchedModels?.realSample?.mismatch === false && switchedModels?.realSample?.status === 'unverifiable' &&
+      /尚未发送/.test(switchedModels?.realSample?.note || ''),
+      `${switched?.label} · ${switched?.key} · family=${switchedModels?.current?.family} stale=${switchedEffort?.stale} · 采样对照=${switchedModels?.realSample?.status}`);
+
+    // ---- push / handoff
+    const push = spawnSync(process.execPath, [
+      path.join(tmp, 'report.mjs'), '--task', '自检任务', '--progress', '42', '--stage', '预热', '--status', 'running',
+    ], { encoding: 'utf8', timeout: 5000, env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: String(port) } });
+    const pushed = await fetchJson(`${tBase}/api/snapshot`);
+    const task = (pushed.json?.tasks || []).find((t) => t.task === '自检任务');
+    check('report.mjs 推送进度到 /api/push', push.status === 0 && task && task.progress === 42 && task.status === 'running',
+      `exit=${push.status} task=${task ? `${task.task} ${task.progress}% ${task.stage}` : 'missing'}`);
+    spawnSync(process.execPath, [path.join(tmp, 'report.mjs'), '--clear'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: String(port) } });
+    const cleared = await fetchJson(`${tBase}/api/snapshot`);
+    check('report.mjs --clear 清空任务', (cleared.json?.tasks || []).length === 0);
+    const badCfg = await fetchJson(`${tBase}/api/cache/config`, { method: 'POST', headers: POST_HEADERS, body: '{bad' });
+    check('cache/config 拒绝非法 JSON（400）', badCfg.status === 400 && badCfg.json?.ok === false);
+    const hf = await fetchJson(`${tBase}/api/handoff`);
+    const md = hf.json?.markdown || '';
+    const handoffOk = hf.status === 200 && hf.json?.ok === true && /进度摘要/.test(md) && /豆包模型：Kimi K3\.2 Flash/.test(md) &&
+      /思考强度：最高（level 7 \/ 默认 高/.test(md) && /待下次发送确认/.test(md) &&
+      /当前上下文用量（本地轨迹重建估算，非服务端数值）：/.test(md) && /整会话累计 ~\d+ tok（非窗口）/.test(md) && /豆包「上下文用量」真值：本地未缓存/.test(md) &&
+      !/按 100% 截平|次截断/.test(md) &&
+      /本轮真实消耗（前端日志 commerce_usage_data_v1 实读，最近计费轮）：3 点（付费额度 · DeepSeek V4\.1 Flash）/.test(md) &&
+      !/其后最新一条消息/.test(md) &&
+      /本会话累计真实消耗（按消息去重）：134\.65 点 · 6 条消息（计费 4 \/ 免费或减免 2）/.test(md) && /拆分：.*活动赠送 113\.29 点.*体验套餐 5\.86 点.*付费额度 15\.5 点/.test(md) &&
+      /真实余额：真实余额 · 本地未缓存/.test(md) &&
+      /真实模型采样（前端日志 before_message_sending 实读）：DeepSeek V4\.1 Flash · 键 person-deepseek-v4-1-flash-261017/.test(md) &&
+      /额度本地估算（辅助，非账单）：模型倍率 0\.02x × 整会话可见内容 ~\d+ tok ≈ \d+ 标准单位/.test(md) &&
+      /豆包模型目录：4 个模型 \/ 2 个对话模式 · 来源 豆包模型目录夹具（测试源） · 有效 · 最近刷新 .+ · 签名 [0-9a-f]{12}/.test(md) &&
+      /上下文构成（整会话可见内容累计估算，非当前窗口）：工具结果占比最高/.test(md) && /TTFT (\d+|—) ms/.test(md) && !OLD_APP_RE.test(md);
+    check('进度摘要接口携带：上下文用量 / 真实消耗（本轮+累计）/ 真实采样不一致 / 目录 freshness / 估算辅助 / 组成 / 热缓存', handoffOk, `len=${md.length}`);
+    if (!handoffOk && process.env.SELFTEST_DEBUG) console.log('--- handoff markdown ---\n' + md + '\n--- end ---');
+
+    // ---- unknown model key
+    selectModel('000003.log', 'person-custom-unknown-261231');
+    let unknown = null, unknownModels = null, unknownQuota = null, unknownRs = null;
+    for (let i = 0; i < 16; i++) {
+      await sleep(250);
+      const r = await fetchJson(`${tBase}/api/snapshot?modules=models`);
+      unknown = r.json?.doubao?.model || null; unknownModels = r.json?.models || null; unknownQuota = r.json?.doubao?.quota || null; unknownRs = r.json?.doubao?.realSample || null;
+      if (unknown?.key === 'person-custom-unknown-261231') break;
+    }
+    check('未收录模型键：保留本地实读且明确标未命中目录（不伪造名称/倍率/版本）',
+      unknown?.available === true && unknown?.key === 'person-custom-unknown-261231' && unknownModels?.matched === false &&
+      (unknownModels?.models || []).every((m) => !m.isCurrent) && unknown?.catalog === null &&
+      unknownQuota?.priceMultiplier === null && unknownQuota?.weightedEst === null &&
+      unknownRs?.catalogKey === 'person-custom-unknown-261231' && unknownRs?.declaredVersion === null && unknownRs?.mismatch === false,
+      `${unknown?.label} · matched=${unknownModels?.matched} · 倍率=${unknownQuota?.priceMultiplier}`);
+
+    // ---- cache watch warm
+    const marker = path.join(tmp, 'warmed.txt').replace(/\\/g, '/');
+    const command = `node -e "require('fs').writeFileSync('${marker}','warmed')"`;
+    const warmCfg = await postJson(`${tBase}/api/cache/config`, { ttlSec: 15, warnBeforeSec: 5, autoKeepWarm: true, cooldownSec: 5, maxPerSession: 1, command });
+    check('cache/config 生效并应用下限夹取（参考 TTL/预警来源标 config-experience）', warmCfg.json?.ok === true && warmCfg.json?.cacheWatch?.ttlSec === 15 && warmCfg.json?.cacheWatch?.warnBeforeSec === 5 && warmCfg.json?.cacheWatch?.autoKeepWarm === true && warmCfg.json?.cacheWatch?.ttlSource === 'config-experience',
+      `ttl=${warmCfg.json?.cacheWatch?.ttlSec} warn=${warmCfg.json?.cacheWatch?.warnBeforeSec} cooldown=${warmCfg.json?.cacheWatch?.cooldownSec} source=${warmCfg.json?.cacheWatch?.ttlSource}`);
+    let cwSnap = warmCfg.json?.cacheWatch;
+    let sawCoolingOrCold = false, sawActiveOrHot = false;
+    const deadline = Date.now() + 24000;
+    while (Date.now() < deadline) {
+      await sleep(400);
+      const cur = await fetchJson(`${tBase}/api/snapshot`);
+      cwSnap = cur.json?.cacheWatch || cwSnap;
+      if (['active', 'hot', 'warm'].includes(cwSnap?.state)) sawActiveOrHot = true;
+      if (['cooling', 'cold'].includes(cwSnap?.state)) sawCoolingOrCold = true;
+      if (fs.existsSync(marker) && cwSnap?.lastWarmResult) break;
+    }
+    check('热缓存状态随轨迹活动按参考 TTL 推算（热/温 → 可能将冷/可能已冷），label 为模糊措辞、注明非豆包服务端 TTL',
+      sawActiveOrHot && sawCoolingOrCold && /可能/.test(cwSnap?.label || '') && cwSnap?.ttlSource === 'config-experience' && /非豆包服务端 TTL/.test(cwSnap?.note || ''),
+      `state=${cwSnap?.state} label=${cwSnap?.label} remaining=${cwSnap?.remainingSec}s ttlSource=${cwSnap?.ttlSource}`);
+    check('自动保温命令实际执行并写入标记文件', fs.existsSync(marker) && cwSnap?.lastWarmResult?.ok === true && cwSnap?.warmCount === 1,
+      `warmCount=${cwSnap?.warmCount} result=${JSON.stringify(cwSnap?.lastWarmResult)}`);
+    const clampHi = await postJson(`${tBase}/api/cache/config`, { ttlSec: 99999, warnBeforeSec: 99999 });
+    check('cache/config 参考热窗上界夹取（TTL ≤ 3600、预警 ≤ TTL），不伪造服务端 TTL',
+      clampHi.json?.ok === true && clampHi.json?.cacheWatch?.ttlSec === 3600 && clampHi.json?.cacheWatch?.warnBeforeSec === 3600 && clampHi.json?.cacheWatch?.ttlSource === 'config-experience',
+      `ttl=${clampHi.json?.cacheWatch?.ttlSec} warn=${clampHi.json?.cacheWatch?.warnBeforeSec}`);
+    const isoProj = await fetchJson(`${tBase}/api/snapshot?modules=project`);
+    const isoGit = isoProj.json?.git || {};
+    const isoProjTxt = JSON.stringify({ git: isoProj.json?.git || {}, processes: isoProj.json?.processes || {} });
+    const isoDrive = isoProjTxt.match(/.{0,36}(?:^|[\s"':])[A-Za-z]:[\\/].{0,36}/);
+    check('隔离实例：已配置 repo 时 API 只回传目录名，git 错误与进程命令行均不含绝对路径',
+      isoProj.status === 200 && isoGit.configured === true && isoGit.repo === 'repo' &&
+      !isoDrive && !isoProjTxt.includes(path.basename(tmp)),
+      `repo=${isoGit.repo} ok=${isoGit.ok} err=${String(isoGit.error || '').slice(0, 90)} drive=${isoDrive ? isoDrive[0] : 'none'} baseHit=${isoProjTxt.includes(path.basename(tmp))}`);
+
+    // ---- context reconstruction scenarios on a second session (window 500)
+    selectModel('000004.log', 'person-deepseek-v4-1-flash-261017');
+    const ctxLog = (linesArr) => linesArr.map((o) => JSON.stringify(o)).join('\n') + '\n';
+    const waitCtx = async (pred, ms = 8000) => { const t = Date.now(); let d = null; while (Date.now() - t < ms) { const r = await fetchJson(`${tBase}/api/snapshot`); d = r.json?.doubao || null; if (d && pred(d)) return d; await sleep(200); } return d; };
+    const CID2 = 'fixture-conv-B';
+    const traj2 = path.join(sessionsRoot, CID2, 'agents', 'selftest', 'system', 'trajectory.jsonl');
+    fs.mkdirSync(path.dirname(traj2), { recursive: true });
+    const evs = [
+      { role: 'user', content: 'u'.repeat(190) },          // 50 tok
+      { role: 'assistant', content: 'a'.repeat(190) },     // 50 tok
+    ];
+    fs.writeFileSync(traj2, ctxLog(evs));
+    let d1 = await waitCtx((d) => d.context?.sessionEvents === 2 && d.context?.usedTokens === 100 && d.model?.key === 'person-deepseek-v4-1-flash-261017');
+    check('上下文①：新会话起点（100 / 500 = 20%，ok，无边界重置；含真值未缓存槽、无伪截断字段）',
+      d1?.context?.available === true && d1?.context?.windowTokens === 500 && d1?.context?.usedTokens === 100 && d1?.context?.pct === 0.2 &&
+      d1?.context?.state === 'ok' && d1?.context?.overWindow === false && d1?.context?.boundaryResets === 0 && d1?.context?.truth?.available === false &&
+      !('truncations' in (d1?.context || {})) && !('resets' in (d1?.context || {})) && !('capped' in (d1?.context || {})) &&
+      d1?.context?.activeEvents === 2 && d1?.context?.sessionEvents === 2 && d1?.context?.totalTokens === 100 && d1?.context?.boundaryIdx === 0,
+      `${d1?.context?.usedTokens}/${d1?.context?.windowTokens} · ${pct1(d1?.context?.pct || 0)} · ${d1?.context?.state} · session=${d1?.context?.sessionEvents}`);
+    const appendEv = async (o) => { fs.appendFileSync(traj2, ctxLog([o])); };
+    const tAppend2 = Date.now();
+    appendEv({ role: 'assistant', content: 'b'.repeat(1140) }); // +300 → 400 (80% warn)
+    let d2 = await waitCtx((d) => d.context?.sessionEvents === 3);
+    const ingestMs = Date.now() - tAppend2;
+    check('轨迹追加感知延迟：新事件约 0.5–1s 内进入快照（500ms 轮询直接 stat 当前轨迹，不再等 3s 目录复查）',
+      d2?.context?.sessionEvents === 3 && ingestMs <= 2500, `${ingestMs}ms`);
+    check('上下文②：增量追加 300 tok → 400 / 500 = 80% 命中 warn 阈值（≥70%）且未误判超窗/重置',
+      d2?.context?.usedTokens === 400 && near(d2?.context?.pct, 0.8, 1e-9) && d2?.context?.state === 'warn' && d2?.context?.barPct === 0.8 &&
+      d2?.context?.overWindow === false && d2?.context?.boundaryResets === 0 && d2?.context?.activeEvents === 3 && d2?.context?.totalTokens === 400 && d2?.context?.lastResetAt === null,
+      `${d2?.context?.usedTokens}/${d2?.context?.windowTokens} · ${pct1(d2?.context?.pct || 0)} · ${d2?.context?.state}`);
+    appendEv({ role: 'assistant', content: 'c'.repeat(1140) }); // +300 → 700 > 500
+    let d3 = await waitCtx((d) => d.context?.sessionEvents === 4);
+    check('上下文③：单轮超窗 → 不丢事件、不记伪截断：raw 700 > 500，usedTokens 封顶 500 / state=over / overWindow=true，边界仍为 #0、活跃 4 条',
+      d3?.context?.usedTokens === 500 && d3?.context?.rawUsedTokens === 700 && near(d3?.context?.pct, 1, 1e-9) && near(d3?.context?.rawPct, 1.4, 1e-9) &&
+      d3?.context?.state === 'over' && d3?.context?.overWindow === true && d3?.context?.barPct === 1 &&
+      d3?.context?.boundaryResets === 0 && d3?.context?.boundaryIdx === 0 && d3?.context?.activeEvents === 4 && d3?.context?.sessionEvents === 4 &&
+      d3?.context?.totalTokens === 700 && !('truncations' in d3.context) && !('capped' in d3.context),
+      `used=${d3?.context?.usedTokens} raw=${d3?.context?.rawUsedTokens} (${pct1(d3?.context?.rawPct || 0)}) state=${d3?.context?.state} boundary=#${d3?.context?.boundaryIdx} active=${d3?.context?.activeEvents} total=${d3?.context?.totalTokens}`);
+    appendEv({ role: 'user', content: 'd'.repeat(380) }); // +100 → 800 > 500 且出现更新的用户轮(idx4) → 边界重置到 idx4 (100)
+    let d4 = await waitCtx((d) => d.context?.sessionEvents === 5);
+    check('上下文④：超窗后追加用户消息 → 本地重建边界重置到最近用户轮（100 / 500 = 20% ok，边界重置 1 次，活跃 1 条）',
+      d4?.context?.usedTokens === 100 && d4?.context?.rawUsedTokens === 100 && near(d4?.context?.pct, 0.2, 1e-9) && d4?.context?.state === 'ok' && d4?.context?.overWindow === false &&
+      d4?.context?.boundaryIdx === 4 && d4?.context?.boundaryResets === 1 && typeof d4?.context?.lastResetAt === 'number' &&
+      d4?.context?.activeEvents === 1 && d4?.context?.sessionEvents === 5 && d4?.context?.totalTokens === 800,
+      `used=${d4?.context?.usedTokens}/500 boundary=#${d4?.context?.boundaryIdx} resets=${d4?.context?.boundaryResets} active=${d4?.context?.activeEvents} total=${d4?.context?.totalTokens}`);
+    appendEv({ role: 'assistant', content: 'e'.repeat(570) }); // +150 → 250
+    let d5 = await waitCtx((d) => d.context?.sessionEvents === 6);
+    check('上下文⑤：同一用户轮内继续追加到 250 / 500 = 50% ok（边界保持 #4，不再新增重置）',
+      d5?.context?.usedTokens === 250 && near(d5?.context?.pct, 0.5, 1e-9) && d5?.context?.state === 'ok' &&
+      d5?.context?.boundaryResets === 1 && d5?.context?.boundaryIdx === 4 && d5?.context?.activeEvents === 2 && d5?.context?.totalTokens === 950,
+      `used=${d5?.context?.usedTokens} boundary=#${d5?.context?.boundaryIdx} resets=${d5?.context?.boundaryResets}`);
+    appendEv({ role: 'assistant', content: 'f'.repeat(3800) }); // +1000 → 1250 单轮超窗
+    let d6 = await waitCtx((d) => d.context?.sessionEvents === 7);
+    check('上下文⑥：同一轮继续增长超窗（raw 1250 > 500）→ 不再截断事件，仅标估算超窗：used=500、rawPct=250%、state=over、活跃 3 条；整会话 1950 ≠ 窗口 500',
+      d6?.context?.usedTokens === 500 && d6?.context?.rawUsedTokens === 1250 && near(d6?.context?.pct, 1, 1e-9) && near(d6?.context?.rawPct, 2.5, 1e-9) &&
+      d6?.context?.state === 'over' && d6?.context?.overWindow === true && d6?.context?.barPct === 1 &&
+      d6?.context?.boundaryResets === 1 && d6?.context?.boundaryIdx === 4 && d6?.context?.activeEvents === 3 && d6?.context?.sessionEvents === 7 &&
+      d6?.context?.totalTokens === 1950 && d6.context.totalTokens !== d6.context.usedTokens,
+      `${d6?.context?.usedTokens}/${d6?.context?.windowTokens} · pct=${pct1(d6?.context?.pct || 0)} · raw=${d6?.context?.rawUsedTokens} (${pct1(d6?.context?.rawPct || 0)}) · ${d6?.context?.state} · active=${d6?.context?.activeEvents} · totalTokens=${d6?.context?.totalTokens}`);
+    // window change: switch to Kimi (window 1000) → full replay
+    selectModel('000005.log', 'person-kimi-k3-2-flash');
+    let d7 = await waitCtx((d) => d.context?.windowTokens === 1000 && d.model?.key === 'person-kimi-k3-2-flash');
+    check('上下文⑦：切换模型窗口（500 → Kimi 1000）→ 按新窗口全量重放：重放到 idx6 超窗 → 边界重置到 idx4 后单轮 1250 仍超 1000 → used=1000 / raw=1250 / rawPct=125% / state=over',
+      d7?.context?.windowTokens === 1000 && d7?.context?.windowLabel === '1k' && d7?.context?.usedTokens === 1000 && d7?.context?.rawUsedTokens === 1250 &&
+      d7?.context?.overWindow === true && near(d7?.context?.pct, 1, 1e-9) && near(d7?.context?.rawPct, 1.25, 1e-9) &&
+      d7?.context?.state === 'over' && d7?.context?.barPct === 1 && d7?.context?.boundaryResets === 1 &&
+      d7?.context?.boundaryIdx === 4 && d7?.context?.activeEvents === 3 && d7?.context?.sessionEvents === 7 && d7?.context?.totalTokens === 1950 &&
+      d7?.context?.lastResetAt === null && d7?.context?.matched === true,
+      `${d7?.context?.usedTokens}/${d7?.context?.windowTokens}(${d7?.context?.windowLabel}) · raw=${d7?.context?.rawUsedTokens} (${pct1(d7?.context?.rawPct || 0)}) · ${d7?.context?.state} · resets=${d7?.context?.boundaryResets}`);
+    // new user turn after window change resets boundary to the new turn
+    appendEv({ role: 'user', content: 'g'.repeat(95) }); // +25 → 1275 > 1000 且新用户轮 idx7 → 重置到 idx7 (25)
+    let d7b = await waitCtx((d) => d.context?.sessionEvents === 8);
+    check('上下文⑦b：估算超窗后追加新用户消息 → 边界重置到最近用户轮（25 / 1000 = 2.5% ok，边界重置 2 次，解除超窗）',
+      d7b?.context?.usedTokens === 25 && d7b?.context?.rawUsedTokens === 25 && near(d7b?.context?.pct, 0.025, 1e-9) &&
+      d7b?.context?.state === 'ok' && d7b?.context?.overWindow === false && d7b?.context?.barPct === 0.025 &&
+      d7b?.context?.boundaryResets === 2 && d7b?.context?.activeEvents === 1 &&
+      d7b?.context?.sessionEvents === 8 && d7b?.context?.totalTokens === 1975 && d7b?.context?.boundaryIdx === 7,
+      `${d7b?.context?.usedTokens}/${d7b?.context?.windowTokens} · ${pct1(d7b?.context?.pct || 0)} · ${d7b?.context?.state} · resets=${d7b?.context?.boundaryResets} total=${d7b?.context?.totalTokens}`);
+    // unknown window
+    selectModel('000006.log', 'person-custom-unknown-261231');
+    let d8 = await waitCtx((d) => d.model?.key === 'person-custom-unknown-261231' && d.context?.state === 'unknown-window');
+    check('上下文⑧：未命中目录模型 → 窗口未知，不给百分比（pct=null / windowTokens=null），边界归零并保留整会话估算 1975',
+      d8?.context?.windowKnown === false && d8?.context?.matched === false && d8?.context?.windowTokens === null && d8?.context?.pct === null &&
+      d8?.context?.rawPct === null && d8?.context?.barPct === 0 && d8?.context?.state === 'unknown-window' && d8?.context?.overWindow === false &&
+      d8?.context?.usedTokens === 1975 && d8?.context?.rawUsedTokens === 1975 &&
+      d8?.context?.boundaryResets === 0 && d8?.context?.boundaryIdx === 0 && d8?.context?.sessionEvents === 8 && d8?.context?.activeEvents === 8,
+      `${d8?.context?.usedTokens} tok · windowKnown=${d8?.context?.windowKnown} · state=${d8?.context?.state}`);
+    // new session clears metrics
+    const CID3 = 'fixture-conv-C';
+    const traj3 = path.join(sessionsRoot, CID3, 'agents', 'selftest', 'system', 'trajectory.jsonl');
+    fs.mkdirSync(path.dirname(traj3), { recursive: true });
+    await sleep(50);
+    fs.writeFileSync(traj3, ctxLog([{ role: 'user', content: 'z'.repeat(95) }])); // 25 tok
+    let d9 = await waitCtx((d) => d.context?.sessionEvents === 1 && d.context?.usedTokens === 25);
+    const u9 = (await fetchJson(`${tBase}/api/snapshot`)).json?.doubao?.usage || {};
+    check('上下文⑨：切换新会话 → 旧会话上下文清空（25 tok · 1 条事件 · 边界重置归零），额度累计按新会话隔离',
+      d9?.context?.usedTokens === 25 && d9?.context?.sessionEvents === 1 && d9?.context?.activeEvents === 1 && d9?.context?.totalTokens === 25 &&
+      d9?.context?.boundaryResets === 0 && d9?.context?.boundaryIdx === 0 && d9?.context?.state === 'unknown-window' &&
+      u9.current?.convId === CID3 && u9.current?.messageCount === 0 && u9.current?.total === 0 && u9.latest?.outsideCurrent === true && u9.coverage?.messageCount === 7,
+      `used=${d9?.context?.usedTokens} events=${d9?.context?.sessionEvents} state=${d9?.context?.state} resets=${d9?.context?.boundaryResets} b=${d9?.context?.boundaryIdx} total=${d9?.context?.totalTokens} · u=${JSON.stringify({ conv: u9.current?.convId, mc: u9.current?.messageCount, t: u9.current?.total, lc: u9.latest?.convId, out: u9.latest?.outsideCurrent, cov: u9.coverage?.messageCount })}`);
+    selectModel('000007.log', 'person-deepseek-v4-1-flash-261017');
+    let d10 = await waitCtx((d) => d.model?.key === 'person-deepseek-v4-1-flash-261017' && d.context?.state === 'ok' && d.context?.sessionEvents === 1);
+    check('上下文⑩：新会话重新命中目录模型（窗口 500）→ 25 / 500 = 5% ok（窗口恢复已知）',
+      d10?.context?.windowKnown === true && d10?.context?.windowTokens === 500 && d10?.context?.windowLabel === '500' && d10?.context?.usedTokens === 25 &&
+      near(d10?.context?.pct, 0.05, 1e-9) && d10?.context?.state === 'ok' && d10?.context?.barPct === 0.05 && d10?.context?.matched === true,
+      `${d10?.context?.usedTokens}/${d10?.context?.windowTokens} · ${pct1(d10?.context?.pct || 0)} · ${d10?.context?.state}`);
+  }
+} catch (e) {
+  check('隔离实例 A 测试执行', false, String(e?.stack || e));
+} finally {
+  if (child && !child.killed) { try { child.kill(); } catch {} }
+  await sleep(300);
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+}
+
+// ---------------------------------------------------------------- 9. Isolated server B: real launcher IndexedDB copy (live source + failure + recovery)
+section('隔离实例 B：真实启动器 IndexedDB 副本 → 纯 Node 实时解析 / 失败保留 / 恢复');
+const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'local-session-monitor-selftest-idb-'));
+let childB = null;
+try {
+  const idbCopy = path.join(tmpB, 'idb-copy');
+  const idbBackup = path.join(tmpB, 'idb-backup');
+  fs.mkdirSync(idbCopy, { recursive: true });
+  const idbFiles = fs.existsSync(IDB_SRC) ? fs.readdirSync(IDB_SRC).filter((n) => /\.(ldb|log|sst)$/i.test(n)) : [];
+  for (const n of idbFiles) { fs.copyFileSync(path.join(IDB_SRC, n), path.join(idbCopy, n)); }
+  fs.mkdirSync(idbBackup, { recursive: true });
+  for (const n of idbFiles) fs.copyFileSync(path.join(idbCopy, n), path.join(idbBackup, n));
+  check('真实启动器菜单 IndexedDB 源存在且已隔离复制（不写原目录）', idbFiles.length >= 1, `${idbFiles.length} 个 .ldb/.log 文件 · ${idbFiles.join(',')}`);
+  if (idbFiles.length >= 1) {
+    fs.copyFileSync(path.join(__dirname, 'server.mjs'), path.join(tmpB, 'server.mjs'));
+    fs.copyFileSync(path.join(__dirname, 'models.json'), path.join(tmpB, 'models.json'));
+    fs.copyFileSync(path.join(__dirname, 'index.html'), path.join(tmpB, 'index.html'));
+    const cfgB = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+    const portB = await getFreePort();
+    cfgB.port = portB; cfgB.repo = path.join(tmpB, 'repo');
+    cfgB.catalog = { autoRefresh: true, refreshTtlSec: 300, sourceDir: '', fixtureFile: '' };
+    fs.mkdirSync(cfgB.repo, { recursive: true });
+    fs.writeFileSync(path.join(tmpB, 'config.json'), JSON.stringify(cfgB, null, 2));
+    const empty = path.join(tmpB, 'empty');
+    fs.mkdirSync(empty, { recursive: true });
+    childB = spawn(process.execPath, [path.join(tmpB, 'server.mjs')], {
+      cwd: tmpB, windowsHide: true, stdio: 'ignore',
+      env: { ...process.env, LOCAL_SESSION_MONITOR_PORT: String(portB), LOCAL_SESSION_MONITOR_REPO: cfgB.repo, DOUBAO_SESSIONS_DIR: empty,
+        DOUBAO_LOCAL_STORAGE_DIR: empty, DOUBAO_FRONTEND_LOG_DIR: empty, DOUBAO_LAUNCHER_IDB_DIR: idbCopy },
+    });
+    const bBase = `http://127.0.0.1:${portB}`;
+    let upB = false;
+    for (let i = 0; i < 40; i++) { await sleep(150); try { const h = await fetchJson(`${bBase}/api/health`); if (h.status === 200) { upB = true; break; } } catch {} }
+    check('隔离服务 B 启动（真实 IndexedDB 副本 + 空豆包数据目录）', upB, `port=${portB}`);
+    if (upB) {
+      let live = null;
+      for (let i = 0; i < 20; i++) { await sleep(250); const r = await fetchJson(`${bBase}/api/snapshot?modules=models`); live = r.json?.models || null; if (live?.meta?.freshness?.refreshedAt) break; }
+      const lf = live?.meta?.freshness || {};
+      const lModels = live?.models || [], lModes = live?.modes || [];
+      const ds = lModels.find((m) => m.key === 'person-deepseek-v4-1-flash-261017');
+      check('真实来源解析：live 来源（IndexedDB 只读纯 Node）、模型/模式来自当前豆包菜单、签名与刷新耗时可见',
+        lf.sourceKind === 'live' && lf.stale === false && lf.fixture === false && lf.baseline === false && lf.refreshedAt > 0 &&
+        /^[0-9a-f]{12}$/.test(lf.sourceSig || '') && typeof lf.lastDurationMs === 'number' && lf.lastDurationMs >= 0 && lf.lastDurationMs < 5000 &&
+        /结构校验通过：menu_item_list \d+ 项 → \d+ 模型 \/ 2 模式/.test(lf.parseNote || '') &&
+        /IndexedDB/.test(lf.sourceLabel || '') && lf.sourceDetail === 'IndexedDB\\chrome_doubao-launcher_0.indexeddb.leveldb' && lf.refreshCount >= 1 && lf.ttlSec === 300 &&
+        lModels.length >= 15 && lModels.length === live.meta.modelCount && lModes.length === 2 && new Set(lModels.map((m) => m.key)).size === lModels.length,
+        `${lModels.length} 模型 / ${lModes.length} 模式 · 签名 ${lf.sourceSig} · 首个解析 ${lf.lastDurationMs}ms · 基线 ${bundledCount} 个`);
+      check('真实目录内容自洽：当前 DeepSeek V4.1 Flash 条目带「1214 更新 0.01x」倍率标签、家族计数求和一致',
+        !!ds && ds.name === 'DeepSeek V4.1 Flash' && ds.window === 300000 && ds.priceMultiplier === 0.01 && (ds.tags || []).some((t) => /1214\s*更新/.test(t)) &&
+        lModes.map((m) => m.name).join('/') === '快速/专家' &&
+        (live.meta.families || []).reduce((a, f) => a + f.count, 0) === lModels.length &&
+        (live.meta.families || []).every((f) => f.count === lModels.filter((m) => m.family === f.name).length) &&
+        lModels.every((m) => m.key && m.name && m.window > 0 && Array.isArray(m.efforts) && m.efforts.length > 0),
+        `DeepSeek V4.1 Flash ${ds?.windowLabel} · ${ds?.priceMultiplier}x · ${(ds?.tags || []).join(',')} · 家族 ${(live.meta.families || []).map((f) => f.name + ':' + f.count).join(' ')}`);
+      const reuseB = await postJson(`${bBase}/api/catalog/refresh`, {});
+      check('真实来源：签名未变 → 手动刷新复用（不重读），状态保持 live/非 stale',
+        reuseB.json?.ok === true && reuseB.json?.reused === true && reuseB.json?.changed === false && reuseB.json?.freshness?.refreshCount === lf.refreshCount &&
+        reuseB.json?.freshness?.sourceSig === lf.sourceSig && reuseB.json?.models?.models?.length === lModels.length,
+        `reused · 刷新次数 ${reuseB.json?.freshness?.refreshCount}`);
+      // failure: data files removed → must keep last valid catalog & mark stale
+      for (const n of idbFiles) { try { fs.rmSync(path.join(idbCopy, n), { force: true }); } catch {} }
+      await sleep(60);
+      const failB = await postJson(`${bBase}/api/catalog/refresh`, {});
+      const fbModels = failB.json?.models || {};
+      check('真实来源刷新失败（数据文件被移除）→ ok:false、stale:true、原因记录、保留上次有效目录不丢不伪造',
+        failB.json?.ok === false && failB.json?.stale === true && !!failB.json?.error &&
+        fbModels.meta?.freshness?.stale === true && !!fbModels.meta?.freshness?.staleReason && fbModels.meta?.freshness?.baseline === false &&
+        fbModels.meta?.freshness?.sourceKind === 'live' && fbModels.meta?.freshness?.refreshedAt === lf.refreshedAt &&
+        (fbModels.models || []).length === lModels.length && fbModels.models.some((m) => m.key === 'person-deepseek-v4-1-flash-261017' && m.priceMultiplier === 0.01) &&
+        failB.json?.doubao?.context?.state === 'waiting',
+        `error=${shortText(String(failB.json?.error || ''), 56)} · 保留 ${fbModels.models?.length} 个模型 · stale=${fbModels.meta?.freshness?.stale}`);
+      const failSnap = (await fetchJson(`${bBase}/api/snapshot?modules=models`)).json?.models || {};
+      check('失败后快照：仍展示保留目录并持续标 stale（不伪称 live 成功）',
+        (failSnap.models || []).length === lModels.length && failSnap.meta?.freshness?.stale === true && !!failSnap.meta?.freshness?.lastError,
+        `stale=${failSnap.meta?.freshness?.stale} · lastError=${shortText(String(failSnap.meta?.freshness?.lastError || ''), 40)}`);
+      // corrupted segment on disk → parser must fail gracefully, keep last valid catalog, mark stale with parser hint
+      fs.writeFileSync(path.join(idbCopy, '000999.ldb'), Buffer.from('not an sst table, random garbage bytes '.repeat(40), 'utf8'));
+      await sleep(60);
+      const garbB = await postJson(`${bBase}/api/catalog/refresh`, {});
+      check('解析器降级：写入乱码 .ldb → 不崩溃，ok:false、stale:true，错误含扫描统计与「更新解析器」提示；保留目录与上次自检说明',
+        garbB.json?.ok === false && garbB.json?.stale === true && /IndexedDB|未解码|无法解码|解析失败/.test(garbB.json?.error || '') && /更新解析器/.test(garbB.json?.error || '') &&
+        /数据文件 1 个/.test(garbB.json?.error || '') &&
+        (garbB.json?.models?.models || []).length === lModels.length && garbB.json?.freshness?.stale === true && /结构校验通过/.test(garbB.json?.freshness?.parseNote || ''),
+        `error=${shortText(String(garbB.json?.error || ''), 80)} · 保留 ${garbB.json?.models?.models?.length} 个模型`);
+      // recovery: restore files → refresh succeeds again, stale cleared, signature/time updated
+      await sleep(80);
+      try { fs.rmSync(path.join(idbCopy, '000999.ldb'), { force: true }); } catch {}
+      for (const n of idbFiles) fs.copyFileSync(path.join(idbBackup, n), path.join(idbCopy, n));
+      const recB = await postJson(`${bBase}/api/catalog/refresh`, {});
+      const rfB = recB.json?.freshness || {};
+      check('数据文件恢复 → 手动刷新成功、stale 解除、刷新次数 +1、新签名与新刷新时间、解析器自检恢复通过',
+        recB.json?.ok === true && recB.json?.changed === true && rfB.stale === false && rfB.lastError === null &&
+        /结构校验通过/.test(rfB.parseNote || '') &&
+        rfB.refreshCount === lf.refreshCount + 1 && rfB.refreshedAt > lf.refreshedAt && (recB.json?.models?.models || []).length === lModels.length,
+        `refreshCount=${lf.refreshCount} → ${rfB.refreshCount} · 新签名 ${rfB.sourceSig}`);
+    }
+  }
+} catch (e) {
+  check('隔离实例 B 测试执行', false, String(e?.stack || e));
+} finally {
+  if (childB && !childB.killed) { try { childB.kill(); } catch {} }
+  await sleep(300);
+  try { fs.rmSync(tmpB, { recursive: true, force: true }); } catch {}
+}
+
+function shortText(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+console.log(`\n===== RESULT: ${passed} passed, ${failures.length} failed =====`);
+if (failures.length) { console.log('FAILED: ' + failures.join(' ; ')); process.exit(1); }

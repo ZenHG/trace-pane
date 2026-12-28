@@ -1,0 +1,102 @@
+---
+name: local-session-monitor
+description: 启动、停止或查看本地会话观测台（Local Session Monitor，V0.1），适配豆包桌面端：上下文双轨、当前模型与真实采样、思考强度、真实额度消耗、模型目录保鲜、热缓存参考与自动保温、工程与硬件按需采样。用于查看豆包会话用量、模型、额度、缓存或启停与自检本地看板；非官方独立工具。
+metadata:
+  display_name: 本地会话观测台
+  display_description: 零依赖本地只读看板：上下文双轨、模型、额度、缓存与资源占用。
+---
+
+# 本地会话观测台（Local Session Monitor · V0.1）
+
+独立第三方本地工具，适配豆包桌面端；**非官方产品，与字节跳动及豆包官方无关联，未获官方授权或认可**。“豆包”仅用于客观说明兼容的桌面端对象。
+
+零 npm 依赖：Node 本地服务 + 单文件 HTML 看板，仅监听 `http://127.0.0.1:47831`，运行期数据只写本目录的 `state/`、`logs/`、`run/`，不访问外网、不写入其他项目仓库。本技能包是自包含平铺结构：`SKILL.md`、`launch.ps1`、`stop.ps1`、`server.mjs`、`index.html` 等全部位于同一目录，整包解压/上传即可使用。
+
+## 路径定位
+
+优先用环境变量 `LOCAL_SESSION_MONITOR_HOME`；否则按顺序探测本机常见位置。若本技能被安装在其它目录，直接把 `$mon` 设为**包含本 SKILL.md 的目录**即可。
+
+```powershell
+# 豆包工作 PowerShell 可能不继承系统 PATH，先合并注册表 PATH
+$env:PATH = ((@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) | Where-Object { $_ }) -join ';') + ';' + $env:PATH
+
+$mon = $env:LOCAL_SESSION_MONITOR_HOME
+if (-not $mon) {
+  foreach ($c in @('H:\local-session-monitor', (Join-Path $env:USERPROFILE 'local-session-monitor'), "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\local-session-monitor", "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\user_skills\local-session-monitor")) {
+    $hit = Get-ChildItem -Path $c -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'launch.ps1') } | Select-Object -First 1
+    if ($hit) { $mon = $hit.FullName; break }
+  }
+}
+if (-not $mon) { throw '未定位到本地会话观测台目录：请设置 LOCAL_SESSION_MONITOR_HOME 或把 $mon 设为包含本 SKILL.md 的目录' }
+```
+
+## 何时使用
+
+- 用户要查看豆包当前上下文用量、当前模型、真实模型采样、思考强度、真实额度消耗、模型清单/窗口/档位/倍率、上下文构成、tok/s、TTFT、热缓存或工程/硬件状态；
+- 用户要刷新模型目录、调整热缓存参考 TTL、启动、重启、停止或自检看板；
+- 用户要推送或清除自定义任务进度（构建、测试、渲染烘焙等）。
+
+## 快速打开（不用每次发指令）
+
+1. **服务常驻**：首次运行 `launch.ps1`；如需每次登录后自动在后台可用，运行一次 `install-autostart.ps1`（在当前用户启动文件夹创建快捷方式，登录后静默启动；`uninstall-autostart.ps1` 可撤销）。
+2. **豆包内入口**：服务常驻后，在豆包右侧工作区标签页点击 `+` 打开 `http://127.0.0.1:47831/`；豆包右侧标签页随会话保留，切换任务会自动恢复。更顺手的固定入口是用豆包工作「工作台 → 创建/自定义工作台」把本技能设为预装技能并保存为个人工作台，之后从工作台列表一键进入即可。
+3. **被调用时**：若用户明确要求看板，先确保服务运行，再在右侧工作区打开/刷新 `http://127.0.0.1:47831/`；不要为了打开看板让用户每次手输启动指令。
+
+## 启动 / 停止 / 自检
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\launch.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\stop.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\install-autostart.ps1"
+node "$mon\selftest.mjs"
+```
+
+- `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:47831 pid=<pid>`；日志在 `logs\server.err.log`；自动探测 node（可用 `NODE_EXE` 覆盖）。
+- 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`。
+- `selftest.mjs` 只读生产服务，并用两个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击；隔离目录全部在系统临时目录 `local-session-monitor-*` 并在 `finally` 删除。
+
+## 四个分类（全部可点击开合）
+
+| 分类 id | 默认 | 内容与采集策略 |
+| :--- | :--- | :--- |
+| `doubao` 豆包 · 实时观测 | 展开（基础快照） | 首卡：模型 + 状态 + **上下文用量双轨**（真值位「豆包上下文用量 · 实读 / 未缓存」+ 本地重建估算主数字带 `≈`；超窗显示 `≈ ≥W / W · 估算超窗` 并保留原始估算）→ 3 个 KPI（TTFT / 热缓存 / 本轮真实消耗）→ 会话细节折叠（采样、思考强度、模型配置、轨迹、重建边界）→ 上下文构成 → 吞吐与首字 → 额度消耗 → 热缓存守卫（参考 TTL 可调 + 自动保温） |
+| `project` 工程与构建 | 收起（懒加载） | Git 分支/同步/改动、构建产物、活动构建/测试进程、自定义推送任务与最近动态；仅展开时采样；未配置 `repo` 时不读取任何仓库 |
+| `models` 模型一览 | 收起（懒加载） | 豆包本地菜单实时解析（模型/对话模式/家族、思考档位与倍率）、来源、签名、TTL、刷新按钮、解析器自检；失败标 stale 并保留上次有效目录 |
+| `core` 系统与硬件 | 关闭（置底） | CPU/内存/磁盘、NVIDIA GPU；仅展开后按需采样 |
+
+## 关键口径（必须诚实说明）
+
+- **上下文用量双轨**：豆包「上下文用量」真值来自消息 `ext.context_window_usage`，仅存在于聊天页前端内存，本地读不到；首卡固定显示真值位「实读 / 未缓存」，主数字是带 `≈` 的本地轨迹重建估算（经验口径），不是服务端数值。超窗显示 `≈ ≥W / W · 估算超窗`，保留 `rawUsedTokens/rawPct`，不做 100% 截平或伪截断计数；仅当更新的用户轮到达且仍超窗时重置本地重建边界，并注明非豆包真实压缩/截断。
+- **思考强度 / 真实采样 / 真实额度**：来自豆包前端日志实读；采样键与菜单标称不一致时如实标出。真实余额本地未缓存，以豆包「额度管理 / 常用-用量」为准。
+- **热缓存**：默认参考 TTL 180s / 预警 45s 是本地经验值（非豆包服务端 TTL），状态使用模糊措辞，不显示精确倒计时。
+- **自动保温**：默认关闭；开启后会在本机 shell 执行用户填写的命令（15s 超时、带冷却/上限）。不是沙箱，只填信任的命令；商店/公开上架版建议不启用。
+- **模型目录**：纯 Node 只读解析豆包启动器 IndexedDB；签名 + TTL 保鲜，失败保留上次有效目录并标 stale，从未成功才退回内置基线。
+- **隐私**：默认快照、`/api/health`、摘要与目录来源不输出本机用户名、Profile 目录、仓库绝对路径；按需工程栏进程命令行统一脱敏为 `…\文件名`。
+
+## HTTP 接口速查
+
+- `GET /api/health`（`version: "0.1"`、PID、运行时长、`rssMB/heapUsedMB/gzip`；不返回路径）
+- `GET /api/modules`、`GET /api/snapshot`（基础快照）、`GET /api/snapshot?modules=models|project|system`（按需组合）
+- `POST /api/catalog/refresh`（body `{"force":true}`）
+- `POST /api/push`（推送任务进度）
+- `POST /api/cache/config`（热缓存参考 TTL、预警、自动保温）
+- **写接口门禁**：仅回环 `Host`、同源 `Origin/Referer`、无跨站 `Sec-Fetch-Site`，必须带 `X-Local-Session-Monitor: 1` 与 `Content-Type: application/json`；`OPTIONS` 405，无 CORS 头，请求体上限 64KB。
+
+## 推送任务进度（示例）
+
+```powershell
+node "$mon\report.mjs" --task "场景烘焙" --progress 42 --stage "Stage 1b" --detail "光照探针 512px"
+node "$mon\report.mjs" --task "场景烘焙" --progress 100 --status done
+node "$mon\report.mjs" --clear
+```
+
+## 刷新右侧工作区标签
+
+先读 `.skills\browser-operator\SKILL.md` 并用 `tool_search` 重取 `omni_device_use` schema，再绑定当前标签刷新 `http://127.0.0.1:47831/`；或直接用本机 headless Chromium 截图预览。不要将截图放进仓库。
+
+## 维护红线
+
+- 只服务豆包桌面端：不恢复非豆包来源；`selftest.mjs` 的洗净/隐私/长数字 ID/编辑器名守卫必须通过。
+- 所有大栏可点击开合；工程/模型/硬件默认关闭且展开才采集；硬件置底；刷新频率 0.5–3600s 且后台暂停。
+- 实读 / 估算 / 过期 / 未知必须明确标注；不伪造余额、上下文、倍率或实时性；不重新引入 100% 截平或伪截断。
+- 改代码/文档后运行 `node selftest.mjs`，同步更新 README、CHANGELOG 与本文件；临时文件不得留在 `%TEMP%` 或工作区。
