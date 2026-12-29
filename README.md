@@ -47,6 +47,7 @@
 | --- | --- |
 | 上传失败，提示缺少 `SKILL.md` | ZIP 根目录必须直接有 `SKILL.md`。直接上传 Release 附件即可，不要解压后再套一层文件夹重新压缩。 |
 | 技能列表出现多个相似技能或旧名字 | 正常安装只会有一个 `trace-pane`（显示名「会话轨迹窗」）。`trace-lens`、`local-session-monitor` 是已废弃的开发期旧名，只有装过早期预览才会出现：在「技能 → 管理」删除旧条目并重启豆包客户端；正式发布包不会生成这些重复项。 |
+| 选中技能后没打开看板，或调用像卡住 | 先看服务是否已启动：`http://127.0.0.1:47831/api/health` 应返回 `ok: true`。两个常见原因：① 技能目录里只有 `SKILL.md` 没有 `launch.ps1`（只装了技能入口）——用完整 ZIP 重新上传/解压，确保目录含 `launch.ps1` 等全部文件；② 在 Agent 工具里用 `powershell -File launch.ps1` 套管道调用——Windows PowerShell 5.1 启动的 Node 会继承输出管道，服务其实已起来但命令不返回。处理：在 Agent 的 PowerShell 工具里直接 `& "$mon\launch.ps1"`，或运行一次 `install-autostart.ps1` 让服务登录后常驻，面板即可秒开。 |
 | 技能被调用后提示找不到 Node.js / 版本过低 | 安装 [Node.js LTS](https://nodejs.org/)（18 及以上）后重试，或设置 `NODE_EXE` 指向已有的 `node.exe`。 |
 | 技能被调用后没有打开看板 | 看服务是否已在运行：浏览器访问 `http://127.0.0.1:47831/api/health` 应返回 `{"ok":true,...}`。若失败，查看技能包目录下 `logs\server.err.log` 末尾（常见原因：端口被占用、Node 未安装）。 |
 | 端口 47831 被占用 | 默认**不会自动顺延**。关闭占用端口的程序，或修改端口（见下文「端口选择与占用」）。 |

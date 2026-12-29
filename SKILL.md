@@ -13,9 +13,11 @@ metadata:
 
 零 npm 依赖：Node 本地服务 + 单文件 HTML 看板，仅监听回环 `127.0.0.1`（默认端口 47831，可在 `config.json` 开启可选有界自动顺延），运行期数据只写本目录的 `state/`、`logs/`、`run/`，不访问外网、不写入其他项目仓库。本技能包是自包含平铺结构：`SKILL.md`、`launch.ps1`、`stop.ps1`、`server.mjs`、`index.html` 等全部位于同一目录，整包解压/上传即可使用。
 
+> **默认动作（仅选中本技能时）**：用户只是选中/调用本技能、没有附带其他任务时，视为“打开看板”。不要先解释、不要反问——直接定位 → 健康检查/启动 → **立即调用右侧工作区标签工具 `sidebar_create_tab`**（`target: { type: "browser", url: "http://127.0.0.1:<实际端口>/" }`，`activate: true`）打开看板，再回复已打开；若已有标签指向该地址，可用 `sidebar_list_tabs` 找到并复用。不要只发一个链接或只启动服务不打开标签。
+
 ## 路径定位
 
-优先用环境变量 `TRACE_PANE_HOME`；否则按顺序探测本机常见位置。**每个候选目录都必须自身包含 `launch.ps1`**（不是它的子目录）。若完整技能包被解压/安装到其它目录，把 `$mon` 直接设为**同时包含本 SKILL.md 与 `launch.ps1` 的目录**；探测不到时向用户确认技能包/仓库所在目录，不要反复盲试。
+优先用环境变量 `TRACE_PANE_HOME`；若技能加载时给出了本 `SKILL.md` 的绝对路径，先把其所在目录作为第一个候选（完整安装时该目录就有 `launch.ps1`）；否则按顺序探测本机常见位置。**每个候选目录都必须自身包含 `launch.ps1`**（不是它的子目录）。若完整技能包被解压/安装到其它目录，把 `$mon` 直接设为**同时包含本 SKILL.md 与 `launch.ps1` 的目录**；探测不到时向用户确认技能包/仓库所在目录，不要反复盲试。
 
 ```powershell
 # 豆包工作 PowerShell 可能不继承系统 PATH，先合并注册表 PATH
@@ -25,6 +27,7 @@ $mon = $env:TRACE_PANE_HOME
 if ($mon -and -not (Test-Path -LiteralPath (Join-Path $mon 'launch.ps1'))) { $mon = $null }
 if (-not $mon) {
   $cands = @(
+    # 若已知本 SKILL.md 的绝对路径，把 (Split-Path '<该 SKILL.md 路径>' -Parent) 放在这里最前
     (Get-Location).Path,
     (Join-Path (Get-Location).Path 'dist\trace-pane'),
     (Join-Path $env:USERPROFILE 'trace-pane'),
@@ -49,8 +52,8 @@ if (-not $mon) { throw '未定位到会话轨迹窗目录：请把完整技能�
 
 1. 确认环境：Windows + 豆包桌面端；本机需要 Node.js 18 及以上（`node -v` 检查；缺失时提示用户从 https://nodejs.org/ 安装 LTS，或设置 `NODE_EXE` 指向已有 node.exe）。
 2. 按上一节定位 `$mon`，确认 `$mon\launch.ps1` 与 `$mon\server.mjs` 存在。
-3. 运行 `launch.ps1`，从输出读取实际地址：`MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>` 或 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`；失败时把 `logs\server.err.log` 末尾展示给用户。
-4. 在右侧工作区标签打开该地址；`GET /api/health` 返回 `ok: true` 即就绪。
+3. 在当前 PowerShell 里直接运行 `& "$mon\launch.ps1"`，从输出读取实际地址：`MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>` 或 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`；失败时把 `logs\server.err.log` 末尾展示给用户。**不要在 Agent 工具里套一层 `powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\launch.ps1"`（尤其带管道/输出重定向）**：Windows PowerShell 5.1 启动的 Node 子进程会继承工具的输出管道，服务其实已启动，但命令会一直卡住不返回。已启动的服务直接 `GET http://127.0.0.1:<端口>/api/health`（`ok: true`）判断，不必等待。
+4. 健康检查通过后**立即调用 `sidebar_create_tab`**（`target: { type: "browser", url: "http://127.0.0.1:<实际端口>/" }`，`activate: true`）在右侧工作区打开看板；先打开看板，再回复用户。
 
 ## 何时使用
 
@@ -62,17 +65,19 @@ if (-not $mon) { throw '未定位到会话轨迹窗目录：请把完整技能�
 
 1. **服务常驻**：首次运行 `launch.ps1`；如需每次登录后自动在后台可用，运行一次 `install-autostart.ps1`（在当前用户启动文件夹创建快捷方式，登录后静默启动；`uninstall-autostart.ps1` 可撤销）。
 2. **豆包内入口**：服务常驻后，在豆包右侧工作区标签页点击 `+` 打开服务实际地址（默认 `http://127.0.0.1:47831/`；若目录下 `run\server.port` 记录了已通过健康检查的实际端口，则用 `http://127.0.0.1:<该端口>/`）；豆包右侧标签页随会话保留，切换任务会自动恢复。更顺手的固定入口是先在豆包「插件·技能·伙伴 → 技能 → + 添加 → 上传技能」安装完整技能包（ZIP 或文件夹），再在「工作台 → 创建/自定义工作台」把已安装的「会话轨迹窗」技能加入并保存为个人工作台，之后从工作台列表一键进入即可（只上传 SKILL.md 一个文件不会带上 `launch.ps1` 等运行文件）。
-3. **被调用时**：若用户明确要求看板，先确保服务运行，再在右侧工作区打开/刷新服务实际地址（优先取 `launch.ps1` 输出的 `http://127.0.0.1:<实际端口>` 或 `run\server.port`，默认 `47831`）；不要为了打开看板让用户每次手输启动指令。
+3. **被调用时（默认动作）**：只要用户选中本技能或要求看板，立即确保服务运行并用右侧工作区标签工具 `sidebar_create_tab`（`target.type = "browser"`, `url` 取实际地址, `activate: true`）打开/刷新；地址优先取 `launch.ps1` 输出的 `http://127.0.0.1:<实际端口>` 或 `run\server.port`，默认 `47831`。不要先解释、不要反问，也不要只给链接而不打开标签。
 
 ## 启动 / 停止 / 自检
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\launch.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\stop.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$mon\install-autostart.ps1"
+# 在 Agent 的 PowerShell 工具（pwsh 7）中直接调用，1~3 秒返回；不要用 powershell -File 套一层
+& "$mon\launch.ps1"
+& "$mon\stop.ps1"
+& "$mon\install-autostart.ps1"
 node "$mon\selftest.mjs"
 ```
 
+- **为什么不能套 `powershell -File`**：在 Agent 工具中，`powershell.exe`（Windows PowerShell 5.1）用 `Start-Process` 启动的 Node 会继承工具的 stdout/stderr 管道；即使 `launch.ps1` 已输出 `MONITOR_STARTED` 并退出，工具仍会等管道关闭而一直卡住。直接在 pwsh 7 里 `&` 调用无此问题。普通用户终端里 `powershell -NoProfile -ExecutionPolicy Bypass -File .\launch.ps1` 仍可正常使用。
 - `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`；若已有本工具实例则输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`。默认端口 47831 被占用时默认快速失败并写 `logs\server.err.log`；在 `config.json` 设 `portAutoIncrement: true`（或 `TRACE_PANE_PORT_AUTO=1`）可让 `server.mjs` 有界顺延并写 `run\server.port`，`launch.ps1` / `report.mjs` 会自动发现实际端口。可选手动设置 `TRACE_PANE_PORT` 覆盖端口；自动探测 node（可用 `NODE_EXE` 覆盖）。
 - 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`。
 - `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击（含 `index.html` 热重载、`fs.watch` 目录失效、按卡 DOM 复用与偏好键迁移）；隔离目录全部在系统临时目录 `trace-pane-*` 并在 `finally` 删除。CI 仅运行离线 `check`/`hygiene`，自检需在本机 Windows 环境执行。
