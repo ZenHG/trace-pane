@@ -174,9 +174,10 @@ check('默认快照不读取硬件 / 工程 / 模型目录', bare.status === 200
 }
 check('默认快照携带热缓存、思考强度、真实额度消耗、当前上下文用量、发送记录采样（前端日志）与辅助估算',
   !!snap.cacheWatch && !!snap.doubao?.effort && !!snap.doubao?.usage && !!snap.doubao?.context && !!snap.doubao?.realSample && !!snap.doubao?.quota);
-check('首卡口径尾注与新语义一致：不再出现「100% 截平 / 估算触顶 / capped / 截断 / 压缩」旧口径',
-  typeof snap.doubao?.note === 'string' && /估算超窗/.test(snap.doubao.note) && /真值仅在聊天页前端内存/.test(snap.doubao.note) &&
-  !/100% 截平|估算触顶|capped|truncat|compacted|封顶/i.test(snap.doubao.note),
+check('首卡口径尾注与新语义一致：双轨口径（聊天 IndexedDB 真值优先、不可用标本地不可读）、不再出现「100% 截平 / 估算触顶 / capped / 截断 / 压缩」旧口径',
+  typeof snap.doubao?.note === 'string' && /估算超窗/.test(snap.doubao.note) &&
+  /双轨口径/.test(snap.doubao.note) && /ext\.context_window_usage/.test(snap.doubao.note) && /聊天 IndexedDB/.test(snap.doubao.note) &&
+  !/首页前端内存|仅在聊天页前端内存/.test(snap.doubao.note) && !/100% 截平|估算触顶|capped|truncat|compacted|封顶/i.test(snap.doubao.note),
   (snap.doubao?.note || '').slice(0, 80) + '…');
 
 section('发布卫生、隐私与本地服务安全边界');
@@ -305,19 +306,29 @@ check('本地估算辅助：倍率 × 整会话可见 tokens 自洽，且不与�
 // ---------------------------------------------------------------- 4. Current-window context usage
 section('当前上下文用量（豆包轨迹本地重建估算）');
 const ctx = snap.doubao?.context || {};
-const ctxExpectState = ctx.windowKnown ? (ctx.overWindow ? 'over' : ctx.pct >= 0.85 ? 'high' : ctx.pct >= 0.7 ? 'warn' : 'ok') : 'unknown-window';
-check('当前上下文用量：双轨估算（真值位本地不可读）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
+const truthOn = ctx.truth?.available === true;
+const truthSum = truthOn ? Object.values(ctx.truth.parts || {}).reduce((a, b) => a + (Number(b) || 0), 0) : null;
+const statePct = truthOn ? ctx.truth.pct : ctx.pct;
+const ctxExpectState = truthOn ? (statePct >= 0.85 ? 'high' : statePct >= 0.7 ? 'warn' : 'ok') : (ctx.windowKnown ? (ctx.overWindow ? 'over' : ctx.pct >= 0.85 ? 'high' : ctx.pct >= 0.7 ? 'warn' : 'ok') : 'unknown-window');
+const truthOkSlot = truthOn
+  ? (ctx.truth?.source === 'doubao-chat-indexeddb' && ctx.truth?.field === 'ext.context_window_usage' &&
+     Number(ctx.truth.usedTokens) > 0 && Number(ctx.truth.windowTokens) > 0 && Math.abs(Number(ctx.truth.usedTokens) - truthSum) <= 2 &&
+     near(ctx.truth.pct, ctx.truth.usedTokens / ctx.truth.windowTokens, 1e-9) && /ext\.context_window_usage/.test(ctx.truth.note || '') &&
+     (Number.isFinite(ctx.truth.messageTime) || ctx.truth.messageTime === null))
+  : (ctx.truth?.available === false && ctx.truth?.field === 'ext.context_window_usage' && ctx.truth?.usedTokens === null && ctx.truth?.windowTokens === null &&
+     /本地不可读|聊天缓存/.test(ctx.truth?.reason || ''));
+check('当前上下文用量：双轨口径（真值可用时实读聊天 IndexedDB 的 ext.context_window_usage，缺失时标本地不可读）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
   ctx.estimated === true && ctx.available === true && ctx.windowKnown === true && ctx.matched === true &&
   ctx.windowTokens === dm.catalog?.window && ctx.modelKey === dm.key &&
-  ctx.truth?.available === false && ctx.truth?.field === 'ext.context_window_usage' && ctx.truth?.usedTokens === null &&
-  /本地不可读|前端内存/.test(ctx.truth?.reason || '') &&
+  truthOkSlot &&
   !('capped' in ctx) && !('resets' in ctx) && !('truncations' in ctx) && !('compacted' in ctx) &&
   Number.isFinite(ctx.usedTokens) && ctx.usedTokens > 0 && ctx.usedTokens <= ctx.windowTokens &&
   near(ctx.pct, ctx.usedTokens / ctx.windowTokens, 1e-9) && ctx.pct <= 1 &&
   Number.isFinite(ctx.rawUsedTokens) && ctx.rawUsedTokens >= ctx.usedTokens &&
   (ctx.overWindow
-    ? (ctx.rawUsedTokens > ctx.windowTokens && ctx.rawPct > 1 && ctx.usedTokens === ctx.windowTokens && near(ctx.pct, 1, 1e-9) && ctx.state === 'over')
-    : (ctx.rawUsedTokens === ctx.usedTokens && ctx.state === ctxExpectState && ctx.state !== 'over')) &&
+    ? (ctx.rawUsedTokens > ctx.windowTokens && ctx.rawPct > 1 && ctx.usedTokens === ctx.windowTokens && near(ctx.pct, 1, 1e-9))
+    : (ctx.rawUsedTokens === ctx.usedTokens)) &&
+  ctx.state === ctxExpectState &&
   ctx.barPct === Math.min(1, Math.max(0, ctx.pct)) && ctx.barPct <= 1 &&
   ctx.totalTokens >= ctx.rawUsedTokens && ctx.activeEvents <= ctx.sessionEvents && ctx.sessionEvents > 0 &&
   ctx.thresholds?.warn === 0.7 && ctx.thresholds?.high === 0.85 &&
@@ -325,7 +336,7 @@ check('当前上下文用量：双轨估算（真值位本地不可读）+ 占�
   ctx.source === 'doubao-trajectory-reconstruction' && /本地重建/.test(ctx.note || '') && /非服务端/.test(ctx.note || '') &&
   /估算起点前移/.test(ctx.note || '') && /非豆包真实压缩\/截断/.test(ctx.note || '') && /整会话可见内容累计/.test(ctx.note || '') && /不等于当前上下文窗口用量/.test(ctx.note || '') &&
   /totalTokens/.test(ctx.note || '') && /context_window_usage/.test(ctx.note || '') && /估算超窗/.test(ctx.note || '') && !/100% 截平/.test(ctx.note || ''),
-  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 估算起点前移 ${ctx.boundaryResets} · 真值 ${ctx.truth?.available ? '可用' : '本地不可读'}`);
+  `${tokStr(ctx.usedTokens)}/${tokStr(ctx.windowTokens)} · ${pct1(ctx.pct)} · ${ctx.state}${ctx.overWindow ? ` · over raw=${tokStr(ctx.rawUsedTokens)} (${pct1(ctx.rawPct)})` : ''} · 活跃 ${ctx.activeEvents}/${ctx.sessionEvents} 事件 · 整会话累计 ${ctx.totalTokens} · 估算起点前移 ${ctx.boundaryResets} · 真值 ${truthOn ? `实读 ${ctx.truth.usedTokens}/${ctx.truth.windowTokens} (${ctx.truth.parts ? Object.keys(ctx.truth.parts).join('+') : 'no-parts'})` : '本地不可读'}`);
 
 // ---------------------------------------------------------------- 5. Doubao-native context composition
 section('上下文构成（整会话可见内容累计 · 豆包轨迹本地估算）');
@@ -474,7 +485,7 @@ check(`监控源码 / 配置 / 目录 / 文档不含非豆包痕迹（${sourceFi
     cfgCheck.categories?.[0]?.label === '当前会话 · 实时观测' && serverBrandSrc.includes("label: '当前会话 · 实时观测'") &&
     !/豆包 · 实时观测|豆包实读|专为豆包桌面端/.test(indexBrandSrc) &&
     indexBrandSrc.includes('非官方独立工具') && indexBrandSrc.includes('与字节跳动 / 豆包无关联、未获官方授权或认可') &&
-    indexBrandSrc.includes('界面真值实读') && indexBrandSrc.includes('适配豆包桌面端（非官方）'),
+    indexBrandSrc.includes('豆包真值实读') && !indexBrandSrc.includes('界面真值实读') && indexBrandSrc.includes('适配豆包桌面端（非官方）'),
     `category=${cfgCheck.categories?.[0]?.label || '—'} · disclaimer=${indexBrandSrc.includes('非官方独立工具')}`);
   const longIdHits = sourceFiles.filter((f) => /\b\d{15,}\b/.test(fs.readFileSync(path.resolve(__dirname, f), 'utf8')));
   check('隐私守卫：交付文件不含疑似真实会话 / 消息长数字 ID（夹具改用 fixture-conv-* 合成值）', longIdHits.length === 0, longIdHits.length ? `hits=${longIdHits.join(',')}` : `scanned ${sourceFiles.length} files`);
@@ -515,8 +526,8 @@ if (fs.existsSync(CHROME)) {
   const headEnd = doubaoHtml.indexOf('class="cat-body"');
   const doubaoHead = headEnd > 0 ? doubaoHtml.slice(0, headEnd) : '';
   const heroHtml = doubaoHtml.includes('comp-card') ? doubaoHtml.slice(0, doubaoHtml.indexOf('comp-card')) : doubaoHtml;
-  check('首栏摘要：模型 + 上下文占比 + 热缓存（不再放思考强度/倍率）',
-    doubaoHead.includes(dm.label || 'DeepSeek') && /上下文 (≈\d+(\.\d+)?%|估算超窗|窗口未知)/.test(doubaoHead) && doubaoHead.includes('热缓存') &&
+  check('首栏摘要：模型 + 上下文真值/估算占比 + 热缓存（不再放思考强度/倍率）',
+    doubaoHead.includes(dm.label || 'DeepSeek') && /上下文 (\d+(\.\d+)?% · 实读|≈\d+(\.\d+)?%|估算超窗|窗口未知)/.test(doubaoHead) && doubaoHead.includes('热缓存') &&
     !doubaoHead.includes('思考') && !doubaoHead.includes('倍率') && !OLD_APP_RE.test(doubaoHead),
     shortText(doubaoHead.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 130));
   const tileLabels = [...heroHtml.matchAll(/<div class="k">([^<]+)<\/div>/g)].map((m) => m[1]);
@@ -524,13 +535,18 @@ if (fs.existsSync(CHROME)) {
     JSON.stringify(tileLabels) === JSON.stringify(['首字延迟 TTFT', '热缓存窗口', '最近计费轮消耗']) && heroHtml.includes('kpis k3'),
     tileLabels.join(' | '));
   const ctxMainTxt = ((heroHtml.match(/<div class="ctx-num"[^>]*>[\s\S]*?<\/div>/) || [''])[0] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  check('首卡双轨上下文：真值位「豆包上下文用量 / 本地不可读」+ 本地重建估算主数字带 ≈、进度条、70%/85% 阈值与经验口径',
-    heroHtml.includes('豆包上下文用量') && heroHtml.includes('本地不可读') && heroHtml.includes('class="ctx-truth"') &&
-    heroHtml.includes('本地重建估算') && heroHtml.includes('class="ctx-approx">≈') &&
-    heroHtml.includes('class="ctx-bar"') && heroHtml.includes('class="ctx-tick t-warn"') && heroHtml.includes('class="ctx-tick t-high"') &&
-    heroHtml.includes('阈值 70% 提醒 / 85% 偏高') &&
-    heroHtml.includes('口径：本地轨迹重建估算，非服务端数值（经验口径；豆包真值仅在聊天页前端内存、本地不可读）') &&
-    !/100(\.0)?%/.test(ctxMainTxt) && !/按 100% 截平|估算触顶/.test(heroHtml),
+  check('首卡双轨上下文：真值实读时主数字无 ≈ + 本地重建估算参考行 + 豆包真值徽标；不可读时真值位标「本地不可读」+ 估算主数字带 ≈、进度条、70%/85% 阈值',
+    truthOn
+      ? (heroHtml.includes('豆包上下文用量') && heroHtml.includes('豆包真值实读') && heroHtml.includes('class="ctx-truth ok"') &&
+         heroHtml.includes('class="ctx-est-line"') && heroHtml.includes('本地重建估算（参考，经验口径）') &&
+         heroHtml.includes('class="ctx-bar"') && !heroHtml.includes('class="ctx-tick') && !heroHtml.includes('界面真值实读') &&
+         !/≈/.test(ctxMainTxt) && !/100(\.0)?%/.test(ctxMainTxt) && !/按 100% 截平|估算触顶/.test(heroHtml))
+      : (heroHtml.includes('豆包上下文用量') && heroHtml.includes('本地不可读') && heroHtml.includes('class="ctx-truth"') &&
+         heroHtml.includes('本地重建估算') && heroHtml.includes('class="ctx-approx">≈') &&
+         heroHtml.includes('class="ctx-bar"') && heroHtml.includes('class="ctx-tick t-warn"') && heroHtml.includes('class="ctx-tick t-high"') &&
+         heroHtml.includes('阈值 70% 提醒 / 85% 偏高') &&
+         heroHtml.includes('口径：本地轨迹重建估算，非服务端数值（经验口径；聊天缓存未读到豆包真值）') &&
+         !/100(\.0)?%/.test(ctxMainTxt) && !/按 100% 截平|估算触顶/.test(heroHtml)),
     shortText(ctxMainTxt, 60));
   check('上下文统计行保留高亮（窗口内活跃轨迹 / 整会话事件 .stat-n），不再展示伪「截断 / 压缩重置」计数，折叠细节标注估算起点前移口径',
     (heroHtml.match(/class="stat-n"/g) || []).length >= 2 &&
@@ -663,10 +679,10 @@ if (fs.existsSync(CHROME)) {
               var j = await res.clone().json();
               if (j && j.doubao && j.doubao.context) {
                 if (mode === 'truth') {
-                  j.doubao.context.truth = { available:true, field:'ext.context_window_usage', usedTokens:58700, windowTokens:300000, windowLabel:'300K', pct:58700/300000, note:'来自豆包消息字段' };
+                  j.doubao.context.truth = { available:true, source:'doubao-chat-indexeddb', field:'ext.context_window_usage', usedTokens:58700, windowTokens:300000, windowLabel:'300K', pct:58700/300000, parts:{ system_prompt:3000, messages:20000, skills:10000, tools:25700 }, messageTime: 1798507000000, note:'实读自豆包聊天 IndexedDB 消息缓存的消息字段 ext.context_window_usage' };
                   j.doubao.context.state = 'ok'; j.doubao.context.overWindow = false; j.doubao.context.windowKnown = true; j.doubao.context.windowTokens = 300000; j.doubao.context.windowLabel = '300K'; j.doubao.context.usedTokens = 11415; j.doubao.context.rawUsedTokens = 11415; j.doubao.context.pct = 11415/300000; j.doubao.context.rawPct = 11415/300000; j.doubao.context.barPct = 11415/300000;
                 } else {
-                  j.doubao.context = Object.assign({}, j.doubao.context, { available:true, state:'over', overWindow:true, windowKnown:true, windowTokens:300000, windowLabel:'300K', matched:true, usedTokens:300000, rawUsedTokens:499000, rawPct:1.6633, pct:1, barPct:1, activeEvents:4, sessionEvents:1400, boundaryResets:2, truth:{ available:false, field:'ext.context_window_usage', reason:'仅存在于聊天页前端内存，不落盘；以豆包「上下文用量」为准' } });
+                  j.doubao.context = Object.assign({}, j.doubao.context, { available:true, state:'over', overWindow:true, windowKnown:true, windowTokens:300000, windowLabel:'300K', matched:true, usedTokens:300000, rawUsedTokens:499000, rawPct:1.6633, pct:1, barPct:1, activeEvents:4, sessionEvents:1400, boundaryResets:2, truth:{ available:false, field:'ext.context_window_usage', usedTokens:null, windowTokens:null, reason:'当前会话聊天缓存中尚未出现 ext.context_window_usage；本地暂不可读，以豆包「上下文用量」为准' } });
                 }
               }
               return new Response(JSON.stringify(j), { status: res.status, headers: { 'Content-Type': 'application/json' } });
@@ -687,15 +703,16 @@ if (fs.existsSync(CHROME)) {
     await ev(`localStorage.setItem('__selftest_ctx_mode','truth')`);
     await send('Page.navigate', { url: `${BASE}/` });
     const truthRendered = await waitFor(`!!document.querySelector('#cat-doubao .ctx-est-line')`);
-    const truthUi = JSON.parse(await ev(`JSON.stringify({num:(document.querySelector('#cat-doubao .ctx-num')||{}).textContent, est:(document.querySelector('#cat-doubao .ctx-est-line')||{}).textContent, block:(document.querySelector('#cat-doubao .ctx-block')||{}).textContent})`) || '{}');
-    check('上下文双轨渲染实测（合成真值 58.7K/300K）：真值切为主数字（无 ≈、19.6%），本地估算 11.4K/3.8% 降为参考行',
-      truthRendered && /58\.7K\s*\/\s*300\.0K\s*·\s*19\.6%/.test(truthUi.num || '') && !/≈/.test(truthUi.num || '') && /界面真值实读/.test(truthUi.block || '') &&
-      /本地重建估算（参考，经验口径）：≈ 11\.4K \/ 300\.0K · 3\.8%/.test(truthUi.est || ''),
-      `num=${(truthUi.num || '').replace(/\s+/g, ' ')} · est=${(truthUi.est || '').replace(/\s+/g, ' ')}`);
+    const truthUi = JSON.parse(await ev(`JSON.stringify({num:(document.querySelector('#cat-doubao .ctx-num')||{}).textContent, est:(document.querySelector('#cat-doubao .ctx-est-line')||{}).textContent, block:(document.querySelector('#cat-doubao .ctx-block')||{}).textContent, comp:(document.querySelector('#cat-doubao .comp-truth')||{}).textContent})`) || '{}');
+    check('上下文双轨渲染实测（合成真值 58.7K/300K）：真值切为主数字（无 ≈、19.6%），本地估算 11.4K/3.8% 降为参考行，构成卡展示真值 4 分量',
+      truthRendered && /58\.7K\s*\/\s*300\.0K\s*·\s*19\.6%/.test(truthUi.num || '') && !/≈/.test(truthUi.num || '') && /豆包真值实读/.test(truthUi.block || '') &&
+      /本地重建估算（参考，经验口径）：≈ 11\.4K \/ 300\.0K · 3\.8%/.test(truthUi.est || '') &&
+      /豆包真值口径/.test(truthUi.comp || '') && /系统提示词/.test(truthUi.comp || '') && /工具定义/.test(truthUi.comp || '') && /4 类/.test(truthUi.comp || '') && /58\.7[kK] tokens/.test(truthUi.comp || ''),
+      `num=${(truthUi.num || '').replace(/\s+/g, ' ')} · est=${(truthUi.est || '').replace(/\s+/g, ' ')} · comp=${shortText((truthUi.comp || '').replace(/\s+/g, ' '), 90)}`);
     if (ctxInject && ctxInject.identifier) { try { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: ctxInject.identifier }); } catch {} }
     await ev(`localStorage.removeItem('__selftest_ctx_mode')`);
     await send('Page.navigate', { url: `${BASE}/` });
-    const bootedReal = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000 && !document.querySelector('#cat-doubao .ctx-est-line')`);
+    const bootedReal = await waitFor(`document.querySelector('#cat-doubao .cat-inner').innerHTML.length > 4000 && !!document.querySelector('#cat-doubao .ctx-truth') && !/58\\.7K/.test((document.querySelector('#cat-doubao .ctx-num')||{}).textContent||'') && !/仅存在于聊天页前端内存/.test((document.querySelector('#cat-doubao .ctx-truth')||{}).textContent||'')`);
     if (!bootedReal) throw new Error('恢复真实快照页面失败');
     // Cache reference TTL controls: click preset 120s and intercept POST without mutating the production config.
     const cacheUi = JSON.parse(await ev(`(async function(){
@@ -1463,6 +1480,77 @@ try {
       d10?.context?.windowKnown === true && d10?.context?.windowTokens === 500 && d10?.context?.windowLabel === '500' && d10?.context?.usedTokens === 25 &&
       near(d10?.context?.pct, 0.05, 1e-9) && d10?.context?.state === 'ok' && d10?.context?.barPct === 0.05 && d10?.context?.matched === true,
       `${d10?.context?.usedTokens}/${d10?.context?.windowTokens} · ${pct1(d10?.context?.pct || 0)} · ${d10?.context?.state}`);
+
+    // ---- multi-session: independent states, ?session= pinned panels, preserved tps sampling across switches
+    const CID4 = 'fixture-conv-D';
+    const traj4 = path.join(sessionsRoot, CID4, 'agents', 'm_selftest', 'system', 'trajectory.jsonl');
+    fs.mkdirSync(path.dirname(traj4), { recursive: true });
+    fs.writeFileSync(traj4, ctxLog([{ role: 'user', content: '多会话标题测试' }]));
+    let snapFollow = null;
+    {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 5000) {
+        const r = await fetchJson(`${tBase}/api/snapshot`);
+        snapFollow = r.json || null;
+        if (snapFollow?.sessions?.followId === CID4) break;
+        await sleep(200);
+      }
+    }
+    const items0 = snapFollow?.sessions?.items || [];
+    check('多会话目录：会话列表带标题/短 ID/固定标记，新会话自动成为跟随目标',
+      (snapFollow?.sessions?.count || 0) >= 4 && snapFollow?.sessions?.followId === CID4 &&
+      items0.some((x) => x.id === CID2 && /^u{10}/.test(x.title || '') && x.isFollow === false) &&
+      items0.some((x) => x.id === CID3 && x.isFollow === false) &&
+      items0.some((x) => x.id === CID4 && x.title === '多会话标题测试' && x.isFollow === true && x.live === true),
+      `count=${snapFollow?.sessions?.count} follow=${snapFollow?.sessions?.followId} items=${items0.length}`);
+
+    const pin2 = (await fetchJson(`${tBase}/api/snapshot?session=${CID2}`)).json;
+    const pin3 = (await fetchJson(`${tBase}/api/snapshot?session=${CID3}`)).json;
+    const pin4a = (await fetchJson(`${tBase}/api/snapshot?session=${CID4}`)).json;
+    const followAfterPins = (await fetchJson(`${tBase}/api/snapshot`)).json;
+    check('多会话固定面板：?session= 各自返回独立会话状态，不改变默认面板跟随最新活跃',
+      pin2?.sessions?.pinned === true && pin2?.doubao?.session?.id === CID2 && pin2?.doubao?.context?.sessionEvents === 8 &&
+      pin3?.doubao?.session?.id === CID3 && pin3?.doubao?.context?.sessionEvents === 1 &&
+      pin4a?.doubao?.session?.id === CID4 && pin4a?.doubao?.lineCount === 1 &&
+      followAfterPins?.sessions?.followId === CID4 && followAfterPins?.doubao?.session?.id === CID4,
+      `pin2=${pin2?.doubao?.session?.id}/${pin2?.doubao?.context?.sessionEvents} pin3=${pin3?.doubao?.session?.id}/${pin3?.doubao?.context?.sessionEvents} follow=${followAfterPins?.doubao?.session?.id}`);
+
+    const miss = (await fetchJson(`${tBase}/api/snapshot?session=nonexistent`)).json;
+    const sessApi = (await fetchJson(`${tBase}/api/sessions`)).json;
+    check('多会话优雅回退：不存在的 ?session= 回退跟随最新活跃并标 missingId；/api/sessions 可用',
+      miss?.sessions?.missingId === 'nonexistent' && miss?.sessions?.pinned === false && miss?.doubao?.session?.id === CID4 &&
+      sessApi?.ok === true && sessApi?.count >= 4 && sessApi?.items?.some((x) => x.id === CID4),
+      `missing=${miss?.sessions?.missingId} fallback=${miss?.doubao?.session?.id} apiCount=${sessApi?.count}`);
+
+    await sleep(220);
+    fs.appendFileSync(traj4, ctxLog([{ role: 'assistant', content: 'a'.repeat(190) }]));
+    const pin4b = (await fetchJson(`${tBase}/api/snapshot?session=${CID4}`)).json;
+    const tps1 = pin4b?.doubao?.stepHistory?.length || 0;
+    check('多会话步速采样：固定面板按需增量读取自己的轨迹并产生实时步速样本',
+      pin4b?.doubao?.lineCount === 2 && tps1 >= 1 && Number(pin4b?.doubao?.lastStep?.durationMs) >= 80 &&
+      Number(pin4b?.doubao?.tpsAvg) > 0 && pin4b?.doubao?.lastStep?.tokensEst > 0,
+      `lineCount=${pin4b?.doubao?.lineCount} steps=${tps1} tpsAvg=${pin4b?.doubao?.tpsAvg} last=${pin4b?.doubao?.lastStep?.durationMs}ms`);
+
+    // Make another session newest; default follow hops away after its short sticky window.
+    fs.appendFileSync(traj2, ctxLog([{ role: 'user', content: 'q'.repeat(10) }]));
+    let hopped = null;
+    {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 5000) {
+        const r = await fetchJson(`${tBase}/api/snapshot`);
+        hopped = r.json || null;
+        if (hopped?.sessions?.followId === CID2) break;
+        await sleep(200);
+      }
+    }
+    await sleep(150);
+    fs.appendFileSync(traj4, ctxLog([{ role: 'assistant', content: 'b'.repeat(190) }]));
+    const pin4c = (await fetchJson(`${tBase}/api/snapshot?session=${CID4}`)).json;
+    const tps2 = pin4c?.doubao?.stepHistory?.length || 0;
+    check('多会话切换不丢采样：默认跟随跳到其它会话后，原会话步速历史保留并继续累加（不重置）',
+      hopped?.sessions?.followId === CID2 && pin4c?.doubao?.session?.id === CID4 && pin4c?.doubao?.lineCount === 3 &&
+      tps2 > tps1 && pin4c?.doubao?.stepHistory?.length <= 30,
+      `hop=${hopped?.sessions?.followId} sid=${pin4c?.doubao?.session?.id} lineCount=${pin4c?.doubao?.lineCount} steps=${tps1}→${tps2} lastStep=${JSON.stringify(pin4c?.doubao?.lastStep || null)}`);
   }
 } catch (e) {
   check('隔离实例 A 测试执行', false, String(e?.stack || e));

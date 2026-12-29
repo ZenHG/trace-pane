@@ -492,6 +492,9 @@ const DOUBAO_USER_DATA_DIR = process.env.DOUBAO_USER_DATA_DIR || (DOUBAO_PROFILE
 const LOCAL_STORAGE_DIR = process.env.DOUBAO_LOCAL_STORAGE_DIR || firstExisting([
   DOUBAO_PROFILE_DIR && path.join(DOUBAO_PROFILE_DIR, 'Local Storage', 'leveldb'),
 ], '');
+const CHAT_IDB_DIR = process.env.DOUBAO_CHAT_IDB_DIR || firstExisting([
+  DOUBAO_PROFILE_DIR && path.join(DOUBAO_PROFILE_DIR, 'IndexedDB', 'chrome_doubao-chat_0.indexeddb.leveldb'),
+], '');
 const FRONTEND_LOG_DIR = process.env.DOUBAO_FRONTEND_LOG_DIR || firstExisting([
   path.join(DOUBAO_USER_DATA_DIR, 'sdk_storage', 'log'),
 ], '');
@@ -661,7 +664,7 @@ function readDoubaoModelSelection() {
 //   2) commerce_usage_data_v1 inside agent_runtime_chat_cmd_delivery: per-round real quota consumption.
 const LOG_SCAN_PATH = path.join(STATE_DIR, 'usage-log-cache.json');
 const LOG_SCAN_MAX_FILES = 14; // Doubao keeps daily frontend logs and prunes old ones itself; 14 caps work while covering normal retention
-const LOG_SCAN_VERSION = 3; // bump when parser output changes so stale cached parses are rebuilt once
+const LOG_SCAN_VERSION = 4; // bump when parser output changes so stale cached parses are rebuilt once
 const USAGE_TYPE_LABELS = { gift: '活动赠送', trial: '体验套餐', dailyFree: '每日免费创作额度', waived: '已减免', paid: '付费额度', other: '其他' };
 
 function pickLogStr(line, key) {
@@ -683,6 +686,8 @@ const logScan = {
   convSends: new Map(), // conversationId -> { count, seenAt: number[], last: sendRecord }
   lastSendAny: null,
   messages: new Map(),  // `${convId}|${messageId}` -> usage message (last update wins)
+  msgConv: new Map(),   // query_message_id -> conversationId (from general_agent_message_id_mapping)
+  ttftByConv: new Map(), // conversationId -> { samples: [{ t, ms, qid }], lastAt } (from e2e_message_trace end records)
   eventsSeen: 0,
   coverage: { firstAt: null, lastAt: null },
   scannedBytes: 0,
@@ -806,7 +811,50 @@ function applySendEvent(info) {
   }
 }
 
-function handleLogLine(line) {
+function applyFrontendTtft(convId, sample) {
+  if (!convId || !sample || !sample.qid) return;
+  const cur = logScan.ttftByConv.get(convId) || { samples: [], lastAt: 0 };
+  if (cur.samples.some((s) => s.qid === sample.qid)) return;
+  cur.samples.push({ t: sample.t || 0, ms: sample.ms, qid: sample.qid });
+  cur.samples.sort((a, b) => (a.t || 0) - (b.t || 0));
+  if (cur.samples.length > 24) cur.samples = cur.samples.slice(-24);
+  cur.lastAt = Math.max(cur.lastAt || 0, sample.t || 0);
+  logScan.ttftByConv.set(convId, cur);
+  if (logScan.ttftByConv.size > 40) {
+    const oldest = [...logScan.ttftByConv.entries()].sort((a, b) => (a[1].lastAt || 0) - (b[1].lastAt || 0))[0];
+    if (oldest) logScan.ttftByConv.delete(oldest[0]);
+  }
+  logScan.dirty = true;
+}
+
+function parseLogTimestamp(line, fallbackMs) {
+  const m = /(\d{2})(\d{2})\/(\d{2})(\d{2})(\d{2})\.(\d{3}):/.exec(String(line || '').slice(0, 120));
+  if (!m) return 0;
+  const year = new Date(Number.isFinite(fallbackMs) ? fallbackMs : Date.now()).getFullYear();
+  return new Date(year, Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime();
+}
+
+function handleLogLine(line, fileMtimeMs) {
+  if (line.includes('"eventName":"e2e_message_trace"') && line.includes('"metric_scene":"end"')) {
+    const status = pickLogStr(line, 'status') || '';
+    const ft = pickLogNum(line, 'first_token_receive_elapsed_ms');
+    const qid = pickLogStr(line, 'query_message_id') || '';
+    if (status === 'success' && qid && ft != null && ft > 0 && ft <= 600000) {
+      const convId = logScan.msgConv.get(qid) || '';
+      if (convId) applyFrontendTtft(convId, { t: parseLogTimestamp(line, fileMtimeMs), ms: Math.round(ft), qid });
+    }
+    return;
+  }
+  if (line.includes('"eventName":"general_agent_message_id_mapping"')) {
+    const convId = pickLogStr(line, 'conversationId') || '';
+    const messageId = pickLogStr(line, 'message_id') || '';
+    if (convId && messageId) {
+      logScan.msgConv.set(messageId, convId);
+      while (logScan.msgConv.size > 1500) logScan.msgConv.delete(logScan.msgConv.keys().next().value);
+      logScan.dirty = true;
+    }
+    return;
+  }
   if (line.includes('commerce_usage_data_v1')) {
     const m = /"commerce_usage_data_v1":"((?:[^"\\]|\\.)*)"/.exec(line);
     if (m) {
@@ -871,6 +919,8 @@ function resetLogScanData(keepNames) {
   logScan.files.clear();
   logScan.convSends.clear();
   logScan.messages.clear();
+  logScan.msgConv.clear();
+  logScan.ttftByConv.clear();
   logScan.lastSendAny = null;
   logScan.eventsSeen = 0;
   logScan.coverage = { firstAt: null, lastAt: null };
@@ -898,6 +948,17 @@ function loadLogScanCache() {
     }
     logScan.lastSendAny = d.lastSendAny || null;
     for (const m of d.messages) { if (m && m.key) logScan.messages.set(String(m.key), m); }
+    for (const row of Array.isArray(d.msgConv) ? d.msgConv : []) {
+      if (Array.isArray(row) && row.length === 2 && row[0] && row[1]) logScan.msgConv.set(String(row[0]), String(row[1]));
+    }
+    for (const row of Array.isArray(d.ttftByConv) ? d.ttftByConv : []) {
+      if (!Array.isArray(row) || row.length !== 2 || !row[0]) continue;
+      const v = row[1] || {};
+      const samples = (Array.isArray(v.samples) ? v.samples : [])
+        .filter((s) => s && Number.isFinite(Number(s.ms)) && s.qid)
+        .map((s) => ({ t: Number(s.t) || 0, ms: Number(s.ms), qid: String(s.qid) }));
+      logScan.ttftByConv.set(String(row[0]), { samples: samples.slice(-24), lastAt: Number(v.lastAt) || 0 });
+    }
     logScan.eventsSeen = Number(d.eventsSeen) || 0;
     logScan.coverage = { firstAt: d.coverage?.firstAt ?? null, lastAt: d.coverage?.lastAt ?? null };
     logScan.scannedBytes = Number(d.scannedBytes) || 0;
@@ -912,6 +973,8 @@ function saveLogScanCache() {
       version: LOG_SCAN_VERSION, savedAt: Date.now(), fileNames: logScan.fileNames,
       files: [...logScan.files.entries()].map(([name, e]) => ({ name, offset: e.offset, size: e.size, mtimeMs: e.mtimeMs, partialB64: e.partial.length ? e.partial.toString('base64') : '' })),
       convSends: sends, lastSendAny: logScan.lastSendAny, messages: msgs,
+      msgConv: [...logScan.msgConv.entries()].slice(-1500),
+      ttftByConv: [...logScan.ttftByConv.entries()].sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0)).slice(0, 40),
       eventsSeen: logScan.eventsSeen, coverage: logScan.coverage, scannedBytes: logScan.scannedBytes,
     }));
   } catch {}
@@ -953,8 +1016,8 @@ function scanFrontendLogs() {
         for (let i = 0; i < chunk.length; i++) {
           if (chunk[i] !== 0x0a) continue;
           const seg = chunk.subarray(start, i);
-          if (seg.length > 24 && (seg.includes('commerce_usage_data_v1') || seg.includes('before_message_sending') || seg.includes('"eventName":"message_send"'))) {
-            handleLogLine(seg.toString('utf8'));
+          if (seg.length > 24 && (seg.includes('commerce_usage_data_v1') || seg.includes('before_message_sending') || seg.includes('"eventName":"message_send"') || seg.includes('"eventName":"e2e_message_trace"') || seg.includes('"eventName":"general_agent_message_id_mapping"'))) {
+            handleLogLine(seg.toString('utf8'), f.mtimeMs);
           }
           start = i + 1;
         }
@@ -1035,6 +1098,27 @@ function buildUsageSnapshot(cid, now = Date.now()) {
   };
 }
 
+function buildFrontendTtftSnapshot(convId, now = Date.now()) {
+  scanFrontendLogs();
+  const cur = convId ? logScan.ttftByConv.get(convId) : null;
+  const samples = cur ? cur.samples.slice(-16) : [];
+  const avgMs = samples.length ? Math.round(samples.reduce((a, b) => a + b.ms, 0) / samples.length) : null;
+  const last = samples.length ? samples[samples.length - 1] : null;
+  return {
+    available: samples.length > 0,
+    real: true, estimated: false,
+    source: 'doubao-frontend-log-e2e-ttft', sourceLabel: '豆包前端日志实读',
+    metric: 'e2e_message_trace.first_token_receive_elapsed_ms',
+    conversationId: convId || null,
+    samples: samples.map((s) => ({ t: s.t, ms: s.ms })),
+    count: samples.length, lastMs: last ? last.ms : null, avgMs,
+    lastAt: last ? last.t : null, updatedAt: now,
+    note: samples.length
+      ? '首字延迟取自豆包前端日志 e2e_message_trace 的 first_token_receive_elapsed_ms（真实首字耗时，非本地轨迹间隔估算）；记录在完整回合结束时落盘，当前进行中的回合尚未计入。'
+      : '当前会话暂无已完成的前端首字耗时记录（e2e_message_trace 在完整回合结束时落盘）；回退显示本地轨迹估算。',
+  };
+}
+
 function readFrontendSendHistory(cid) {
   scanFrontendLogs();
   const file = logScan.fileNames.length ? logScan.fileNames[logScan.fileNames.length - 1] : null;
@@ -1103,8 +1187,7 @@ function latestUsageModelForConversation(cid) {
     note: pick === charged ? '取本会话最近计费轮' : '本会话暂无计费轮，取最近一条消耗轮',
   };
 }
-function buildModelRouteSnapshot(modelSel, sample, now = Date.now()) {
-  const cid = currentConversationId();
+function buildModelRouteSnapshot(modelSel, sample, now = Date.now(), cid = currentConversationId()) {
   const selCat = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
   const selKeys = modelSel && modelSel.available && modelSel.key ? [modelSel.key] : [];
   const selNames = [selCat && selCat.name, modelSel && modelSel.label].filter(Boolean);
@@ -1193,11 +1276,11 @@ function buildModelRouteSnapshot(modelSel, sample, now = Date.now()) {
   };
 }
 
-function buildRealSampleSnapshot(modelSel, now = Date.now()) {
+function buildRealSampleSnapshot(modelSel, now = Date.now(), st = currentDefaultState()) {
   scanFrontendLogs();
   const curKey = modelSel && modelSel.available && modelSel.key ? modelSel.key : null;
   const cur = curKey ? findCatalogModel(curKey) : null;
-  const cid = currentConversationId();
+  const cid = currentConversationId(st);
   const hist = readFrontendSendHistory(cid);
   let last = hist.last || null;
   let sampleScope = last ? 'current-conversation' : 'none';
@@ -1237,23 +1320,24 @@ function buildRealSampleSnapshot(modelSel, now = Date.now()) {
     declaredVersion: declared, keyVersion: keyMMDD, mismatch, note,
     readAt: now,
   };
-  base.route = buildModelRouteSnapshot(modelSel, base, now);
+  base.route = buildModelRouteSnapshot(modelSel, base, now, cid);
   return base;
 }
-function currentConversationId() {
-  const p = trajState.trackedPath;
+function currentConversationId(st = currentDefaultState()) {
+  if (st && st.sessionId) return st.sessionId;
+  const p = st && st.trackedPath;
   if (!p) return null;
   const parts = String(p).split(/[\\/]/);
   const i = parts.lastIndexOf('agents');
   return i > 0 ? parts[i - 1] : null;
 }
-function buildEffortSnapshot(modelSel) {
+function buildEffortSnapshot(modelSel, st = currentDefaultState()) {
   const cur = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
   const levels = Array.isArray(cur && cur.effortLevels) ? cur.effortLevels : [];
   const defaultLevel = cur && cur.defaultLevel != null ? Number(cur.defaultLevel) : null;
   const defRow = levels.find((l) => Number(l.level) === defaultLevel);
   const defaultName = defRow ? defRow.name : (cur && cur.defaultEffort) || null;
-  const hist = readFrontendSendHistory(currentConversationId());
+  const hist = readFrontendSendHistory(currentConversationId(st));
   let last = hist.last || null;
   let fallbackToLatest = false;
   if (!last && logScan.lastSendAny) {
@@ -1365,11 +1449,12 @@ function parseTrajEvent(o, t) {
   };
 }
 
-// ---------------------------------------------------------------- current-window context reconstruction (estimate + truth slot)
-// Doubao's real context usage (message ext.context_window_usage) lives only in front-end memory and is
-// never persisted locally (not in trajectory.jsonl, IndexedDB, Local Storage or frontend logs).
-// context.truth is the read-only slot reserved for that real value; context.truth.available stays false.
-// The estimate below is an explicit experience heuristic (never presented as server truth):
+// ---------------------------------------------------------------- current-window context reconstruction (truth + estimate)
+// Doubao's real context usage lives in the chat IndexedDB message cache (store `default-chat-im-protocol-store`):
+// `state.mainTaskDataMap[*].receivedMessages[*].extra.ext.context_window_usage` is a JSON string with
+// { system_prompt, messages, skills, tools, total_window_size }, stored in Snappy-compressed V8 SSV records.
+// We read it read-only from a bounded in-memory cache (rescan when files change, at most once every 4s).
+// The estimate below stays as an explicit experience heuristic / composition reference (never presented as server truth):
 //   - sum visible-content token estimates; if the sum exceeds the current model window and a newer
 //     user turn exists, re-anchor the boundary to that user turn ("boundary reset", locally counted);
 //   - inside a single turn we no longer drop old events or expose a "truncation" counter: if the raw
@@ -1382,8 +1467,8 @@ function emptyContextState() {
     boundary: 0, rawTokens: 0, overWindow: false, boundaryResets: 0, lastResetAt: null,
   };
 }
-function pushContextEvent(ev) {
-  const ctx = trajState.context;
+function pushContextEvent(ev, st = currentDefaultState()) {
+  const ctx = st.context;
   const tok = Math.max(0, Math.round(Number(ev.tokenTotal) || 0));
   ctx.evToks.push(tok);
   if (ev.role === 'user') ctx.userIdx.push(ctx.evToks.length - 1);
@@ -1396,8 +1481,8 @@ function pushContextEvent(ev) {
     ctx.processed = Math.max(0, ctx.processed - drop);
   }
 }
-function stepContext(i, W) {
-  const ctx = trajState.context;
+function stepContext(i, W, st = currentDefaultState()) {
+  const ctx = st.context;
   ctx.rawTokens += ctx.evToks[i];
   ctx.processed = i + 1;
   if (!W || W <= 0) { ctx.overWindow = false; return; }
@@ -1414,22 +1499,143 @@ function stepContext(i, W) {
   // Never drop events inside a turn: keep the full estimate and mark over-window if it exceeds W.
   ctx.overWindow = ctx.rawTokens > W;
 }
-function recomputeContext(W) {
-  const ctx = trajState.context;
+function recomputeContext(W, st = currentDefaultState()) {
+  const ctx = st.context;
   ctx.boundary = 0; ctx.rawTokens = 0; ctx.overWindow = false;
   ctx.boundaryResets = 0; ctx.lastResetAt = null; ctx.processed = 0; ctx.windowUsed = W;
-  for (let i = 0; i < ctx.evToks.length; i++) stepContext(i, W);
+  for (let i = 0; i < ctx.evToks.length; i++) stepContext(i, W, st);
 }
-function ensureContextForWindow(W, now) {
-  const ctx = trajState.context;
-  if (ctx.windowUsed !== W) { recomputeContext(W); return; }
+function ensureContextForWindow(W, now, st = currentDefaultState()) {
+  const ctx = st.context;
+  if (ctx.windowUsed !== W) { recomputeContext(W, st); return; }
   if (ctx.processed < ctx.evToks.length) {
     const r0 = ctx.boundaryResets;
-    for (let i = ctx.processed; i < ctx.evToks.length; i++) stepContext(i, W);
+    for (let i = ctx.processed; i < ctx.evToks.length; i++) stepContext(i, W, st);
     if (ctx.boundaryResets > r0) ctx.lastResetAt = now;
   }
 }
-function buildContextSnapshot(modelSel, now = Date.now(), route = null) {
+const CHAT_TRUTH_REFRESH_MS = 4000;
+const chatTruthCache = { dir: null, sig: '', at: 0, byConv: new Map(), error: '' };
+function chatIdbFileList() {
+  if (!CHAT_IDB_DIR) return [];
+  try {
+    return fs.readdirSync(CHAT_IDB_DIR)
+      .filter((n) => /\.(ldb|log|sst)$/i.test(n))
+      .map((name) => {
+        const p = path.join(CHAT_IDB_DIR, name);
+        try { const st = fs.statSync(p); return { name, path: p, size: st.size, mtimeMs: st.mtimeMs }; } catch { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch { return []; }
+}
+function windowLabelFromTokens(w) {
+  const n = Number(w) || 0;
+  if (!n) return null;
+  if (n % 1000000 === 0) return `${n / 1000000}M`;
+  if (n % 1000 === 0) return `${n / 1000}K`;
+  return String(n);
+}
+// Decode only SSV values >= 2KB: the mainTaskDataMap state record is ~40-60KB, while hundreds of small
+// settings/index records never contain message extensions. Read-only; files are only re-read when changed.
+function scanChatContextTruth(now) {
+  const found = new Map();
+  let filesSeen = 0;
+  for (const f of chatIdbFileList()) {
+    filesSeen += 1;
+    let rows;
+    try {
+      rows = f.name.toLowerCase().endsWith('.log') ? idbParseWal(fs.readFileSync(f.path)) : idbParseTable(f.path);
+    } catch { continue; }
+    for (const r of rows) {
+      if (!r.value || r.value.length < 2048) continue;
+      const val = decodeIdbSsv(r.value);
+      const tm = val && val.state && val.state.mainTaskDataMap;
+      if (!tm || typeof tm !== 'object') continue;
+      for (const task of Object.values(tm)) {
+        const msgs = task && task.receivedMessages;
+        if (!msgs || typeof msgs !== 'object') continue;
+        for (const [mid, m] of Object.entries(msgs)) {
+          if (!m || typeof m !== 'object') continue;
+          const cid = String(m.conversationId || m.sessionId || '');
+          if (!cid) continue;
+          const ext = m.extra && m.extra.ext;
+          const raw = ext && ext.context_window_usage;
+          if (!raw) continue;
+          let obj = raw;
+          if (typeof raw === 'string') { try { obj = JSON.parse(raw); } catch { continue; } }
+          if (!obj || typeof obj !== 'object') continue;
+          const parts = {}; let used = 0;
+          for (const [k, v] of Object.entries(obj)) {
+            if (k === 'total_window_size') continue;
+            const n = Number(v);
+            if (Number.isFinite(n) && n >= 0) { parts[k] = n; used += n; }
+          }
+          const win = Number(obj.total_window_size) || 0;
+          if (!(used > 0) || !(win > 0)) continue;
+          let midRank = 0n;
+          try { midRank = BigInt(String(mid)); } catch {}
+          const seq = Number(r.seq) || 0;
+          const prev = found.get(cid);
+          if (!prev || seq > prev.seq || (seq === prev.seq && midRank > prev.midRank)) {
+            found.set(cid, {
+              seq, midRank, usedTokens: Math.round(used), windowTokens: Math.round(win), pct: used / win, parts,
+              readAt: now, messageTime: Number(ext.create_time) || Number(m.create_time) || null,
+            });
+          }
+        }
+      }
+    }
+  }
+  return { found, filesSeen };
+}
+// Real context-window usage lives in Doubao's chat IndexedDB message cache:
+// state.mainTaskDataMap[*].receivedMessages[*].extra.ext.context_window_usage (JSON string).
+// Returns nulls + reason when the current session has no cached reply yet; never filled with estimates.
+function readChatContextTruth(convId, now = Date.now()) {
+  const unavailable = (reason) => ({
+    available: false, source: 'doubao-chat-indexeddb', field: 'ext.context_window_usage',
+    usedTokens: null, windowTokens: null, windowLabel: null, pct: null, readAt: null,
+    reason, note: reason,
+  });
+  if (!convId) return unavailable('当前会话尚未建立，聊天缓存暂不可用；以豆包「上下文用量」为准');
+  if (!CHAT_IDB_DIR) return unavailable('未找到豆包聊天 IndexedDB 目录（可用 DOUBAO_CHAT_IDB_DIR 或 DOUBAO_PROFILE_DIR 指定）；本地暂不可读，以豆包「上下文用量」为准');
+  const files = chatIdbFileList();
+  const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
+  const cache = chatTruthCache;
+  if (cache.dir !== CHAT_IDB_DIR) { cache.dir = CHAT_IDB_DIR; cache.sig = ''; cache.at = 0; cache.byConv.clear(); cache.error = ''; }
+  const changed = sig !== cache.sig;
+  if (!cache.at || (changed && now - cache.at >= CHAT_TRUTH_REFRESH_MS)) {
+    try {
+      const res = scanChatContextTruth(now);
+      if (res.filesSeen > 0) {
+        for (const [cid, tr] of res.found) cache.byConv.set(cid, tr);
+        if (cache.byConv.size > 24) {
+          const keep = [...cache.byConv.entries()].sort((a, b) => (b[1].readAt || 0) - (a[1].readAt || 0)).slice(0, 16);
+          cache.byConv = new Map(keep);
+        }
+        cache.error = '';
+      } else cache.error = 'no-chat-idb-files';
+    } catch (e) { cache.error = String((e && e.message) || e).slice(0, 80); }
+    cache.sig = sig; cache.at = now;
+  }
+  const hit = cache.byConv.get(convId);
+  if (!hit) {
+    const reason = (cache.error === 'no-chat-idb-files' || !files.length)
+      ? '未找到豆包聊天 IndexedDB 缓存文件；本地暂不可读，以豆包「上下文用量」为准'
+      : '当前会话聊天缓存中尚未出现 ext.context_window_usage（可能尚未收到回复，或豆包更改了缓存格式）；本地暂不可读，以豆包「上下文用量」为准';
+    return unavailable(reason);
+  }
+  return {
+    available: true, source: 'doubao-chat-indexeddb', sourceLabel: '豆包聊天 IndexedDB 消息缓存', field: 'ext.context_window_usage',
+    usedTokens: hit.usedTokens, windowTokens: hit.windowTokens, windowLabel: windowLabelFromTokens(hit.windowTokens),
+    pct: hit.pct, readAt: hit.readAt, messageTime: hit.messageTime, parts: hit.parts,
+    note: '实读自豆包聊天 IndexedDB 消息缓存的消息字段 ext.context_window_usage（最近一条已同步回复；随豆包消息同步刷新）',
+    reason: '',
+  };
+}
+
+function buildContextSnapshot(modelSel, now = Date.now(), route = null, st = currentDefaultState()) {
   const selectedCat = modelSel && modelSel.available && modelSel.key ? findCatalogModel(modelSel.key) : null;
   let eff = selectedCat || null;
   let windowSource = 'selected';
@@ -1447,16 +1653,20 @@ function buildContextSnapshot(modelSel, now = Date.now(), route = null) {
     windowModelKey = route.windowModelKey || null;
   }
   const W = eff && Number(eff.window) > 0 ? Number(eff.window) : null;
-  const ctx = trajState.context;
-  ensureContextForWindow(W, now);
-  const available = !!trajState.trackedPath;
+  const ctx = st.context;
+  ensureContextForWindow(W, now, st);
+  const available = !!st.trackedPath;
   const rawUsed = available ? ctx.rawTokens : 0;
   const used = available && W ? Math.min(rawUsed, W) : rawUsed;
   const rawPct = available && W ? rawUsed / W : null;
   const pct = available && W ? used / W : null;
   const overWindow = !!(available && W && rawUsed > W);
+  const truth = readChatContextTruth(currentConversationId(st), now);
   let state = 'waiting';
-  if (available) {
+  if (truth.available) {
+    const tp = Number(truth.pct) || 0;
+    state = tp >= 0.85 ? 'high' : tp >= 0.7 ? 'warn' : 'ok';
+  } else if (available) {
     if (!W) state = 'unknown-window';
     else if (overWindow) state = 'over';
     else if (pct >= 0.85) state = 'high';
@@ -1473,16 +1683,13 @@ function buildContextSnapshot(modelSel, now = Date.now(), route = null) {
     : windowSource === 'sent' ? `分母按最近发送模型「${windowModelName || '—'}」的目录窗口重算（检测到模型路由/切换，不沿用当前所选模型窗口）`
     : windowSource === 'route-unknown' ? '实际路由/计费模型未命中模型目录，分母窗口未知（不误用当前所选模型窗口）'
     : '当前所选模型未命中模型目录，窗口未知';
+  const noteLead = truth.available
+    ? '双轨口径：豆包「上下文用量」真值已从聊天 IndexedDB 缓存的消息字段 ext.context_window_usage 实读（主数字；最近一条已同步回复的 system_prompt + messages + skills + tools，随豆包同步刷新）；以下为本地重建估算（经验口径，非服务端数值，仅作构成与参考）'
+    : '双轨口径：当前未在豆包聊天 IndexedDB 缓存中读到本会话的 ext.context_window_usage（可能尚未收到回复，或豆包更改了缓存结构），以下为本地重建估算（经验口径，非服务端数值）';
   return {
     estimated: true, available,
-    // Reserved read-only slot for Doubao's real value. Kept explicitly unavailable until a trustworthy
-    // local source exists; never filled with estimates.
-    truth: {
-      available: false, source: 'doubao-message-ext', field: 'ext.context_window_usage',
-      usedTokens: null, windowTokens: null, windowLabel: null, pct: null, readAt: null,
-      reason: '仅存在于聊天页前端内存，不落盘也不写日志，本地不可读；以豆包「上下文用量」为准',
-      note: '仅存在于聊天页前端内存，不落盘；以豆包「上下文用量」为准',
-    },
+    // Real value from Doubao's chat IndexedDB message cache when present; nulls + reason otherwise. Never filled with estimates.
+    truth,
     windowKnown: !!W, windowTokens: W, windowLabel: eff && eff.windowLabel ? eff.windowLabel : null,
     modelKey: windowModelKey || (modelSel && modelSel.available ? modelSel.key : null),
     selectedModelKey: modelSel && modelSel.available ? modelSel.key : null,
@@ -1494,47 +1701,120 @@ function buildContextSnapshot(modelSel, now = Date.now(), route = null) {
     activeEvents: ctx.evToks.length - ctx.boundary, sessionEvents: ctx.evToks.length, boundaryIdx: ctx.boundary,
     boundaryResets: ctx.boundaryResets, lastResetAt: ctx.lastResetAt,
     source: 'doubao-trajectory-reconstruction', sourceLabel: '豆包轨迹本地重建估算',
-    note: `双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读（消息 ext.context_window_usage 不落盘也不写日志）；以下为本地重建估算（经验口径，非服务端数值）：逐条累加当前会话可见内容估算 tokens；累计超过窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（即「估算起点前移」，本地重建口径，不代表豆包真实压缩/截断）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。${windowNote}；未命中模型时为窗口未知、不给百分比。估算起点前移为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话可见内容累计（仅用于构成分析，不等于当前上下文窗口用量）。重建值可能高于或低于豆包真实上下文，真实用量以豆包「上下文用量」为准。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。`,
+    note: `${noteLead}：逐条累加当前会话可见内容估算 tokens；累计超过窗口且存在更新的用户轮时，按经验口径从该用户轮重新计起（即「估算起点前移」，本地重建口径，不代表豆包真实压缩/截断）；单轮仍超窗时不丢弃事件，只标「估算超窗」——usedTokens 取窗口值作保守下界，rawUsedTokens / rawPct 保留完整估算。${windowNote}；未命中模型时为窗口未知、不给百分比。估算起点前移为本地重建口径（非豆包真实压缩/截断）；totalTokens 为整会话可见内容累计（仅用于构成分析，不等于当前上下文窗口用量）。极端超长会话仅保留最近事件用于内存控量（最多 40000 条，超出时淘汰最早 10000 条），窗口事件数可能因此偏低。`,
     readAt: now,
   };
 }
 
-const trajState = {
-  startedAt: Date.now(),
-  trackedPath: null,
-  offset: 0,
-  partialBuf: Buffer.alloc(0),
-  lineCount: 0,
-  fileMtime: 0,
-  primarySize: 0,
-  primaryMtime: 0,
-  files: [],
-  lastScanAt: 0,
-  lastEvent: null,
-  pendingUserAt: null,
-  lastTTFT: null,
-  ttftHistory: [],
-  stepHistory: [],
-  lastStep: null,
-  tpsHistory: [],
-  lastTool: null,
-  toolHistory: [],
-  totals: { userEvents: 0, assistantSteps: 0, toolEvents: 0, tokensEst: 0 },
-  composition: emptyComposition(),
-  context: emptyContextState(),
-  callNames: new Map(),
-};
-
+// ------------------------------------------------ multi-session registry (one independent state per session)
+// Every session (one trajectory dir under .sessions/<sessionId>/agents/<agentId>) gets its own reader
+// offset, metrics, composition and context reconstruction. Panels pin a session with ?session=<id>;
+// without it the default view follows the latest active session with a short sticky window.
+// Keeping states in a Map means concurrent sessions no longer reset each other's tps/step samples.
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const SESSION_STATE_MAX = 16; // in-memory states kept (LRU); files stay on disk and rebuild on demand
+const SESSION_LIST_MAX = 24;  // sessions exposed in the picker
+const sessionStates = new Map(); // sessionId -> state
+const sessionTitleCache = new Map(); // sessionId -> { path, mtimeMs, title, at }
+let defaultSessionId = null; // follow-latest target
 let persistTimer = null;
 let persistLastBody = '';
-function persistState() {
+
+function emptySessionState(sessionId = null) {
+  return {
+    sessionId: sessionId || null,
+    agentId: null,
+    title: '',
+    trackedPath: null,
+    offset: 0,
+    partialBuf: Buffer.alloc(0),
+    lineCount: 0,
+    fileMtime: 0,
+    primarySize: 0,
+    primaryMtime: 0,
+    files: [],
+    lastScanAt: 0,
+    lastAccessAt: 0,
+    lastEvent: null,
+    pendingUserAt: null,
+    lastTTFT: null,
+    ttftHistory: [],
+    stepHistory: [],
+    lastStep: null,
+    tpsHistory: [],
+    lastTool: null,
+    toolHistory: [],
+    totals: { userEvents: 0, assistantSteps: 0, toolEvents: 0, tokensEst: 0 },
+    composition: emptyComposition(),
+    context: emptyContextState(),
+    callNames: new Map(),
+  };
+}
+const placeholderState = emptySessionState();
+function currentDefaultState() { return defaultSessionId ? sessionStates.get(defaultSessionId) || placeholderState : placeholderState; }
+function sessionIdFromPath(p) {
+  if (!p) return null;
+  const parts = String(p).split(/[\\/]/);
+  const i = parts.lastIndexOf('agents');
+  const sid = i > 0 ? parts[i - 1] : null;
+  return sid && SESSION_ID_RE.test(sid) ? sid : null;
+}
+function agentIdFromPath(p) {
+  const parts = String(p || '').split(/[\\/]/);
+  const i = parts.lastIndexOf('agents');
+  return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
+}
+function normalizeSessionTitle(content) {
+  let s = '';
+  if (typeof content === 'string') s = content;
+  else if (Array.isArray(content)) s = content.map((x) => (typeof x === 'string' ? x : (x && (x.text || x.content)) || '')).join(' ');
+  else if (content && typeof content === 'object') s = content.text || content.content || '';
+  s = String(s || '').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  return s.length > 44 ? s.slice(0, 44) + '…' : s;
+}
+function readSessionTitleFromHead(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(2 * 1024 * 1024);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      const lines = buf.subarray(0, n).toString('utf8').split('\n');
+      for (const l of lines.slice(0, 600)) {
+        if (!l.includes('"role":"user"')) continue;
+        try {
+          const o = JSON.parse(l);
+          if (o && o.role === 'user') {
+            const title = normalizeSessionTitle(o.content);
+            if (title) return title;
+          }
+        } catch {}
+      }
+    } finally { fs.closeSync(fd); }
+  } catch {}
+  return '';
+}
+function sessionTitleFor(filePath, sessionId, mtimeMs = 0) {
+  if (!sessionId || !filePath) return '';
+  const hit = sessionTitleCache.get(sessionId);
+  if (hit && hit.path === filePath && hit.title) return hit.title;
+  if (hit && hit.path === filePath && hit.mtimeMs === mtimeMs && Date.now() - hit.at < 30000) return '';
+  const title = readSessionTitleFromHead(filePath);
+  sessionTitleCache.set(sessionId, { path: filePath, mtimeMs, title, at: Date.now() });
+  return title;
+}
+
+function persistState(st = currentDefaultState()) {
+  if (!st || !st.trackedPath || st !== currentDefaultState()) return; // legacy state file persists the default/follow session
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
+    const cur = currentDefaultState();
+    if (!cur || !cur.trackedPath) return;
     try {
-      const { trackedPath, offset, lineCount, ttftHistory, stepHistory, toolHistory, lastTTFT, lastStep, lastTool, totals, fileMtime, composition, context } = trajState;
+      const { trackedPath, sessionId, agentId, offset, lineCount, pendingUserAt, ttftHistory, stepHistory, toolHistory, lastTTFT, lastStep, lastTool, totals, fileMtime, composition, context } = cur;
       const body = JSON.stringify({
-        savedAt: Date.now(), trackedPath, offset, lineCount, fileMtime,
+        savedAt: Date.now(), trackedPath, sessionId, agentId, offset, lineCount, fileMtime, pendingUserAt,
         ttftHistory, stepHistory, toolHistory, lastTTFT, lastStep, lastTool, totals, composition,
         context: { evToks: context.evToks, userIdx: context.userIdx },
       }, null, 2);
@@ -1550,153 +1830,182 @@ function persistState() {
 function loadPersistedState() {
   try {
     const d = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
-    if (d && d.trackedPath && fs.existsSync(d.trackedPath) && Number.isFinite(Number(d.offset))) {
-      trajState.trackedPath = d.trackedPath;
-      trajState.offset = Number(d.offset);
-      trajState.lineCount = Number(d.lineCount) || 0;
-      trajState.fileMtime = Number(d.fileMtime) || 0;
-      trajState.ttftHistory = Array.isArray(d.ttftHistory) ? d.ttftHistory.slice(-24) : [];
-      trajState.stepHistory = Array.isArray(d.stepHistory) ? d.stepHistory.slice(-30) : [];
-      trajState.toolHistory = Array.isArray(d.toolHistory) ? d.toolHistory.slice(-16) : [];
-      trajState.lastTTFT = d.lastTTFT ?? null;
-      trajState.lastStep = d.lastStep || null;
-      trajState.lastTool = d.lastTool || null;
-      trajState.totals = { ...trajState.totals, ...(d.totals || {}) };
-      if (d.composition && typeof d.composition === 'object') {
-        const base = emptyComposition();
-        const savedTools = d.composition.tools && typeof d.composition.tools === 'object' ? d.composition.tools : {};
-        const tools = {};
-        for (const [name, t] of Object.entries(savedTools)) {
-          if (!t || typeof t !== 'object') continue;
-          tools[name] = {
-            name: String(t.name || name),
-            calls: Number(t.calls) || 0,
-            callTokens: Number(t.callTokens) || 0,
-            resultTokens: Number(t.resultTokens) || 0,
-          };
-        }
-        trajState.composition = {
-          ...base,
-          tokens: { ...base.tokens, ...(d.composition.tokens || {}) },
-          counts: { ...base.counts, ...(d.composition.counts || {}) },
-          tools,
-          updatedAt: Number(d.composition.updatedAt) || 0,
-          complete: d.composition.complete !== false,
+    if (!(d && d.trackedPath && fs.existsSync(d.trackedPath) && Number.isFinite(Number(d.offset)))) return;
+    const sid = sessionIdFromPath(d.trackedPath);
+    if (!sid) return;
+    const st = emptySessionState(sid);
+    st.trackedPath = d.trackedPath;
+    st.agentId = agentIdFromPath(d.trackedPath);
+    st.offset = Number(d.offset);
+    st.lineCount = Number(d.lineCount) || 0;
+    st.fileMtime = Number(d.fileMtime) || 0;
+    st.ttftHistory = Array.isArray(d.ttftHistory) ? d.ttftHistory.slice(-24) : [];
+    st.pendingUserAt = Number.isFinite(Number(d.pendingUserAt)) && Number(d.pendingUserAt) > 0 ? Number(d.pendingUserAt) : null;
+    st.stepHistory = Array.isArray(d.stepHistory) ? d.stepHistory.slice(-30) : [];
+    st.toolHistory = Array.isArray(d.toolHistory) ? d.toolHistory.slice(-16) : [];
+    st.lastTTFT = d.lastTTFT ?? null;
+    st.lastStep = d.lastStep || null;
+    st.lastTool = d.lastTool || null;
+    st.totals = { ...st.totals, ...(d.totals || {}) };
+    if (d.composition && typeof d.composition === 'object') {
+      const base = emptyComposition();
+      const savedTools = d.composition.tools && typeof d.composition.tools === 'object' ? d.composition.tools : {};
+      const tools = {};
+      for (const [name, t] of Object.entries(savedTools)) {
+        if (!t || typeof t !== 'object') continue;
+        tools[name] = {
+          name: String(t.name || name),
+          calls: Number(t.calls) || 0,
+          callTokens: Number(t.callTokens) || 0,
+          resultTokens: Number(t.resultTokens) || 0,
         };
-      } else {
-        // Older state without composition: reconnect and rebuild from the primary trajectory.
-        trajState.trackedPath = null;
-        trajState.offset = 0;
       }
+      st.composition = {
+        ...base,
+        tokens: { ...base.tokens, ...(d.composition.tokens || {}) },
+        counts: { ...base.counts, ...(d.composition.counts || {}) },
+        tools,
+        updatedAt: Number(d.composition.updatedAt) || 0,
+        complete: d.composition.complete !== false,
+      };
+    } else {
+      return; // older state without composition: rebuild from the trajectory instead
     }
-    if (trajState.trackedPath) {
-      if (d && d.context && Array.isArray(d.context.evToks)) {
-        const ctx = emptyContextState();
-        ctx.evToks = d.context.evToks.map((n) => Math.max(0, Math.round(Number(n) || 0)));
-        ctx.userIdx = Array.isArray(d.context.userIdx) ? d.context.userIdx.map(Number).filter((i) => i >= 0 && i < ctx.evToks.length) : [];
-        ctx.totalTokens = ctx.evToks.reduce((a, b) => a + b, 0);
-        trajState.context = ctx;
-      } else {
-        // Older state without context events: reconnect and rebuild the reconstruction.
-        trajState.trackedPath = null;
-        trajState.offset = 0;
-      }
+    if (!(d.context && Array.isArray(d.context.evToks))) return; // older state without context events: rebuild instead
+    const ctx = emptyContextState();
+    ctx.evToks = d.context.evToks.map((n) => Math.max(0, Math.round(Number(n) || 0)));
+    ctx.userIdx = Array.isArray(d.context.userIdx) ? d.context.userIdx.map(Number).filter((i) => i >= 0 && i < ctx.evToks.length) : [];
+    ctx.totalTokens = ctx.evToks.reduce((a, b) => a + b, 0);
+    st.context = ctx;
+    // Older builds mistook a just-created empty trajectory ('' raw text) for an oversized one and
+    // persisted complete:false. If the cached file is still within the readable size limit, restore
+    // the flag (the empty file contained no events to lose, so the accumulated composition is whole).
+    if (st.composition.complete === false) {
+      try { if (fs.statSync(st.trackedPath).size <= 40 * 1024 * 1024) st.composition.complete = true; } catch {}
     }
+    const fst = (() => { try { return fs.statSync(st.trackedPath); } catch { return null; } })();
+    st.primarySize = fst ? fst.size : 0;
+    st.primaryMtime = fst ? fst.mtimeMs : 0;
+    st.title = sessionTitleFor(st.trackedPath, sid, fst ? fst.mtimeMs : 0);
+    st.lastAccessAt = Date.now();
+    sessionStates.set(sid, st);
+    defaultSessionId = sid;
   } catch {}
 }
 
-function resetSessionMetrics() {
-  trajState.lastEvent = null;
-  trajState.pendingUserAt = null;
-  trajState.lastTTFT = null;
-  trajState.ttftHistory = [];
-  trajState.stepHistory = [];
-  trajState.lastStep = null;
-  trajState.lastTool = null;
-  trajState.toolHistory = [];
-  trajState.totals = { userEvents: 0, assistantSteps: 0, toolEvents: 0, tokensEst: 0 };
-  trajState.composition = emptyComposition();
-  trajState.context = emptyContextState();
-  trajState.callNames = new Map();
-  trajState.partialBuf = Buffer.alloc(0);
+function resetSessionMetrics(st = currentDefaultState()) {
+  st.lastEvent = null;
+  st.pendingUserAt = null;
+  st.lastTTFT = null;
+  st.ttftHistory = [];
+  st.stepHistory = [];
+  st.lastStep = null;
+  st.lastTool = null;
+  st.toolHistory = [];
+  st.tpsHistory = [];
+  st.totals = { userEvents: 0, assistantSteps: 0, toolEvents: 0, tokensEst: 0 };
+  st.composition = emptyComposition();
+  st.context = emptyContextState();
+  st.callNames = new Map();
+  st.partialBuf = Buffer.alloc(0);
 }
 
 // Walking the whole sessions tree is costly when many conversations exist, so the directory walk is
 // cached: it only reruns when the sessions root mtime changes (a conversation was added/removed) or
 // every 15s as a safety net. Between walks only the known trajectory files are stat'ed.
-const trajScan = { rootMtime: -1, paths: [], fullAt: 0 };
-function findTrajectoryFiles() {
+const trajScan = { rootMtime: -1, entries: [], fullAt: 0, listAt: 0, list: [] };
+function refreshTrajectoryEntries() {
   const now = Date.now();
-  const cutoff = now - 12 * 60 * 60 * 1000;
   let rootMtime = -1;
   try { rootMtime = fs.statSync(SESSIONS_ROOT).mtimeMs; } catch {}
-  if (rootMtime !== trajScan.rootMtime || now - trajScan.fullAt > 15000) {
-    const found = [];
-    (function walk(dir, depth) {
-      if (depth > 6) return;
-      let ents;
-      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of ents) {
-        const p = path.join(dir, e.name);
-        if (e.isDirectory()) walk(p, depth + 1);
-        else if (e.isFile() && e.name === 'trajectory.jsonl') found.push(p);
+  if (rootMtime === trajScan.rootMtime && now - trajScan.fullAt <= 15000) return;
+  const found = [];
+  (function walk(dir, depth) {
+    if (depth > 6) return;
+    let ents;
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (e.isFile() && e.name === 'trajectory.jsonl') {
+        const rel = path.relative(SESSIONS_ROOT, p).split(path.sep);
+        const sid = rel[0];
+        const ai = rel.indexOf('agents');
+        const agentId = ai >= 0 ? rel[ai + 1] : '';
+        if (sid && SESSION_ID_RE.test(sid)) found.push({ path: p, sessionId: sid, agentId });
       }
-    })(SESSIONS_ROOT, 0);
-    trajScan.paths = found;
-    trajScan.rootMtime = rootMtime;
-    trajScan.fullAt = now;
-  }
-  const out = [];
-  for (const p of trajScan.paths) {
-    try {
-      const s = fs.statSync(p);
-      if (s.mtimeMs >= cutoff) out.push({ path: p, size: s.size, mtimeMs: s.mtimeMs });
-    } catch {}
-  }
-  out.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return out;
+    }
+  })(SESSIONS_ROOT, 0);
+  trajScan.entries = found;
+  trajScan.rootMtime = rootMtime;
+  trajScan.fullAt = now;
 }
 
-function applyTrajEvent(ev) {
-  accumulateComposition(ev);
-  const prev = trajState.lastEvent;
+// One primary trajectory per session (prefer main agent `m_*`, else newest), sorted by activity.
+// Shared across panels within a short window so N open panels don't multiply stat/read work.
+function findSessionFiles(force = false) {
+  const now = Date.now();
+  refreshTrajectoryEntries();
+  if (!force && now - trajScan.listAt < 400) return trajScan.list;
+  const bySession = new Map();
+  for (const ent of trajScan.entries) {
+    let s;
+    try { s = fs.statSync(ent.path); } catch { continue; }
+    if (!s.isFile()) continue;
+    const row = { ...ent, size: s.size, mtimeMs: s.mtimeMs };
+    const cur = bySession.get(ent.sessionId);
+    if (!cur) { bySession.set(ent.sessionId, row); continue; }
+    const curMain = /^m_/.test(cur.agentId || ''), rowMain = /^m_/.test(row.agentId || '');
+    if (rowMain !== curMain) { if (rowMain) bySession.set(ent.sessionId, row); }
+    else if (row.mtimeMs > cur.mtimeMs) bySession.set(ent.sessionId, row);
+  }
+  const list = [...bySession.values()].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, SESSION_LIST_MAX);
+  trajScan.listAt = now;
+  trajScan.list = list;
+  return list;
+}
+function findTrajectoryFiles() { return findSessionFiles(); } // backwards-compatible name
+
+function applyTrajEvent(ev, st = currentDefaultState()) {
+  accumulateComposition(ev, st);
+  const prev = st.lastEvent;
   if (ev.role === 'user') {
-    trajState.pendingUserAt = ev.t;
-    trajState.totals.userEvents++;
+    st.pendingUserAt = ev.t;
+    st.totals.userEvents++;
   } else if (ev.role === 'assistant') {
-    trajState.totals.assistantSteps++;
-    trajState.totals.tokensEst += ev.tokensEst;
-    if (trajState.pendingUserAt != null) {
-      const ms = Math.max(0, Math.round(ev.t - trajState.pendingUserAt));
-      trajState.lastTTFT = ms;
-      trajState.ttftHistory.push({ t: ev.t, ms });
-      if (trajState.ttftHistory.length > 24) trajState.ttftHistory.shift();
-      trajState.pendingUserAt = null;
+    st.totals.assistantSteps++;
+    st.totals.tokensEst += ev.tokensEst;
+    if (st.pendingUserAt != null) {
+      const ms = Math.max(0, Math.round(ev.t - st.pendingUserAt));
+      st.lastTTFT = ms;
+      st.ttftHistory.push({ t: ev.t, ms });
+      if (st.ttftHistory.length > 24) st.ttftHistory.shift();
+      st.pendingUserAt = null;
     }
     if (prev && prev.t) {
       const dur = ev.t - prev.t;
       if (dur >= 80 && dur <= 60000 && ev.tokensEst > 0) {
         const tps = round1(ev.tokensEst / (dur / 1000));
-        trajState.lastStep = { t: ev.t, durationMs: Math.round(dur), tokensEst: ev.tokensEst, chars: ev.chars, tps, tools: ev.tools };
-        trajState.stepHistory.push({ ...trajState.lastStep });
-        if (trajState.stepHistory.length > 30) trajState.stepHistory.shift();
-        trajState.tpsHistory.push({ t: ev.t, tps });
-        if (trajState.tpsHistory.length > 30) trajState.tpsHistory.shift();
+        st.lastStep = { t: ev.t, durationMs: Math.round(dur), tokensEst: ev.tokensEst, chars: ev.chars, tps, tools: ev.tools };
+        st.stepHistory.push({ ...st.lastStep });
+        if (st.stepHistory.length > 30) st.stepHistory.shift();
+        st.tpsHistory.push({ t: ev.t, tps });
+        if (st.tpsHistory.length > 30) st.tpsHistory.shift();
       }
     }
   } else if (ev.role === 'tool') {
-    trajState.totals.toolEvents++;
+    st.totals.toolEvents++;
     if (prev && prev.role === 'assistant' && prev.tools?.length) {
       const dur = Math.max(0, Math.round(ev.t - prev.t));
       const name = prev.tools[0];
-      trajState.lastTool = { t: ev.t, name, ms: dur };
-      trajState.toolHistory.push({ t: ev.t, name, ms: dur });
-      if (trajState.toolHistory.length > 16) trajState.toolHistory.shift();
+      st.lastTool = { t: ev.t, name, ms: dur };
+      st.toolHistory.push({ t: ev.t, name, ms: dur });
+      if (st.toolHistory.length > 16) st.toolHistory.shift();
     }
   }
-  trajState.lastEvent = ev;
-  trajState.fileMtime = Date.now();
-  persistState();
+  st.lastEvent = ev;
+  st.fileMtime = Date.now();
+  persistState(st);
 }
 
 function countLinesOfFile(p) {
@@ -1709,98 +2018,170 @@ function countLinesOfFile(p) {
   } catch { return 0; }
 }
 
-function switchToPrimary(primary) {
+function switchToPrimary(primary, st = currentDefaultState()) {
   const now = Date.now();
   const fresh = primary.mtimeMs > now - 8000;
-  resetSessionMetrics();
-  trajState.trackedPath = primary.path;
-  trajState.partialBuf = Buffer.alloc(0);
+  resetSessionMetrics(st);
+  st.sessionId = primary.sessionId || sessionIdFromPath(primary.path) || st.sessionId;
+  st.agentId = primary.agentId || agentIdFromPath(primary.path);
+  st.trackedPath = primary.path;
+  st.title = sessionTitleFor(primary.path, st.sessionId, primary.mtimeMs) || '';
+  st.partialBuf = Buffer.alloc(0);
   let raw = null;
   try { if (primary.size <= 40 * 1024 * 1024) raw = fs.readFileSync(primary.path, 'utf8'); } catch {}
-  const lines = raw ? raw.split('\n').filter((s) => s.trim()) : [];
+  const lines = raw !== null ? raw.split('\n').filter((s) => s.trim()) : [];
   if (fresh && lines.length > 0 && lines.length <= 12) {
     // Newly created / just-active session: replay existing lines as live so the first TTFT can be measured.
-    trajState.offset = primary.size;
-    trajState.lineCount = 0;
+    st.offset = primary.size;
+    st.lineCount = lines.length;
     for (const l of lines) {
-      try { const o = JSON.parse(l); if (o && o.role) applyTrajEvent(parseTrajEvent(o, Date.now())); } catch {}
+      try {
+        const o = JSON.parse(l);
+        if (o && o.role) {
+          if (!st.title && o.role === 'user') st.title = normalizeSessionTitle(o.content);
+          applyTrajEvent(parseTrajEvent(o, Date.now()), st);
+        }
+      } catch {}
     }
   } else {
-    trajState.offset = primary.size;
-    trajState.lineCount = lines.length || countLinesOfFile(primary.path);
-    if (raw) {
+    st.offset = primary.size;
+    st.lineCount = lines.length || countLinesOfFile(primary.path);
+    if (raw !== null) {
       const mt = primary.mtimeMs || Date.now();
       for (const l of lines) {
-        try { const o = JSON.parse(l); if (o && typeof o === 'object' && o.role) accumulateComposition(parseTrajEvent(o, mt)); } catch {}
+        try {
+          const o = JSON.parse(l);
+          if (o && typeof o === 'object' && o.role) {
+            if (!st.title && o.role === 'user') st.title = normalizeSessionTitle(o.content);
+            accumulateComposition(parseTrajEvent(o, mt), st);
+          }
+        } catch {}
       }
     } else {
-      trajState.composition.complete = false;
+      // Only an unreadable or oversized (>40 MB) trajectory is marked incomplete — an empty file
+      // (`raw === ''`) is a valid freshly-created session, not a truncated reconstruction.
+      st.composition.complete = false;
     }
   }
-  trajState.primarySize = primary.size;
-  trajState.primaryMtime = primary.mtimeMs;
+  st.primarySize = primary.size;
+  st.primaryMtime = primary.mtimeMs;
+  st.lastAccessAt = now;
   addEvent('session', '已连接当前会话轨迹');
-  persistState();
+  persistState(st);
 }
 
-function readNewTrajLines(filePath, size) {
-  if (size <= trajState.offset) return [];
+function readNewTrajLines(filePath, size, st) {
+  if (size <= st.offset) return [];
   const fd = fs.openSync(filePath, 'r');
   try {
-    const buf = Buffer.allocUnsafe(size - trajState.offset);
-    const n = fs.readSync(fd, buf, 0, buf.length, trajState.offset);
-    trajState.offset += n;
-    const chunk = Buffer.concat([trajState.partialBuf, buf.subarray(0, n)]);
+    const buf = Buffer.allocUnsafe(size - st.offset);
+    const n = fs.readSync(fd, buf, 0, buf.length, st.offset);
+    st.offset += n;
+    const chunk = Buffer.concat([st.partialBuf, buf.subarray(0, n)]);
     let lastNl = -1;
     for (let i = chunk.length - 1; i >= 0; i--) if (chunk[i] === 0x0a) { lastNl = i; break; }
-    if (lastNl < 0) { trajState.partialBuf = chunk; return []; }
+    if (lastNl < 0) { st.partialBuf = chunk; return []; }
     const complete = chunk.subarray(0, lastNl).toString('utf8');
-    trajState.partialBuf = Buffer.from(chunk.subarray(lastNl + 1));
+    st.partialBuf = Buffer.from(chunk.subarray(lastNl + 1));
     return complete.split('\n').map((s) => s.trim()).filter(Boolean);
   } finally { fs.closeSync(fd); }
 }
 
-// Poll cadence is 500ms; the directory walk stays cached (root mtime / 15s safety net), but the
-// current tracked file is stat'ed on every poll so appended events appear within ~0.5s.
-const TRAJ_STICKY_MS = 6000; // keep the current session for a short hysteresis window to avoid flapping between concurrent sessions
-function pollTraj() {
-  const now = Date.now();
-  trajState.lastScanAt = now;
-  trajState.files = findTrajectoryFiles();
-  const newest = trajState.files[0];
-  if (!newest) return;
-  let primary = newest;
-  if (trajState.trackedPath && newest.path !== trajState.trackedPath) {
-    const cur = trajState.files.find((f) => f.path === trajState.trackedPath);
-    if (cur && now - cur.mtimeMs < TRAJ_STICKY_MS) primary = cur;
-  }
-  trajState.primarySize = primary.size;
-  trajState.primaryMtime = primary.mtimeMs;
-  if (trajState.trackedPath !== primary.path) {
-    switchToPrimary(primary);
-    return;
-  }
-  if (primary.size < trajState.offset) {
+function pollTrajState(file, st, now = Date.now()) {
+  if (!file || !st) return;
+  // Always stat the active file here: a cached directory listing can carry an older size (e.g. a pinned
+  // panel just read a newly appended line), and treating that stale size as truncation would reset the
+  // offset backwards and re-consume already-counted lines/steps.
+  let fsize = Number(file.size) || 0, fmtime = Number(file.mtimeMs) || 0;
+  try { const s = fs.statSync(file.path); if (s.isFile()) { fsize = s.size; fmtime = s.mtimeMs; } } catch {}
+  st.lastScanAt = now;
+  st.primarySize = fsize;
+  st.primaryMtime = fmtime;
+  if (!st.trackedPath || st.trackedPath !== file.path) { switchToPrimary({ ...file, size: fsize, mtimeMs: fmtime }, st); return; }
+  if (fsize < st.offset) {
     // File truncated/rotated: restart from its current end.
-    trajState.offset = primary.size;
-    trajState.partialBuf = Buffer.alloc(0);
+    st.offset = fsize;
+    st.partialBuf = Buffer.alloc(0);
     return;
   }
-  if (primary.size === trajState.offset) return;
-  const newLines = readNewTrajLines(primary.path, primary.size);
+  if (fsize === st.offset) return;
+  const newLines = readNewTrajLines(file.path, fsize, st);
   for (const l of newLines) {
+    st.lineCount++;
     try {
       const o = JSON.parse(l);
-      if (o && typeof o === 'object' && o.role) applyTrajEvent(parseTrajEvent(o, Date.now()));
-      else trajState.lineCount++;
-    } catch { trajState.lineCount++; }
+      if (o && typeof o === 'object' && o.role) {
+        if (!st.title && o.role === 'user') st.title = normalizeSessionTitle(o.content);
+        applyTrajEvent(parseTrajEvent(o, Date.now()), st);
+      }
+    } catch {}
   }
 }
 
-function derivePhaseInfo(now = Date.now()) {
-  const ev = trajState.lastEvent;
+function evictSessionStates(keepId) {
+  if (sessionStates.size <= SESSION_STATE_MAX) return;
+  const rows = [...sessionStates.entries()]
+    .filter(([id]) => id !== keepId && id !== defaultSessionId)
+    .sort((a, b) => (a[1].lastAccessAt || 0) - (b[1].lastAccessAt || 0));
+  while (sessionStates.size > SESSION_STATE_MAX && rows.length) {
+    const [id] = rows.shift();
+    sessionStates.delete(id);
+  }
+}
+
+function getOrCreateSessionState(file) {
+  let st = sessionStates.get(file.sessionId);
+  if (!st) { st = emptySessionState(file.sessionId); sessionStates.set(file.sessionId, st); }
+  st.lastAccessAt = Date.now();
+  if (!st.trackedPath) {
+    let f = file;
+    try { const s = fs.statSync(file.path); f = { ...file, size: s.size, mtimeMs: s.mtimeMs }; } catch {}
+    switchToPrimary(f, st);
+  } else {
+    // On-demand incremental refresh from the pinned session's own file (fresh stat, no catalog wait).
+    try {
+      const s = fs.statSync(st.trackedPath);
+      pollTrajState({ path: st.trackedPath, sessionId: st.sessionId, agentId: st.agentId, size: s.size, mtimeMs: s.mtimeMs }, st);
+    } catch {}
+  }
+  evictSessionStates(file.sessionId);
+  return st;
+}
+
+// Poll cadence is 500ms; the directory walk stays cached (root mtime / 15s safety net), but active
+// session files are stat'ed on every poll so appended events appear within ~0.5s.
+// Hysteresis: keep following the current session only while it was just active (1.5s), then hop to
+// the newest active file. Per-session states live in sessionStates, so hopping never resets samples.
+const TRAJ_STICKY_MS = 1500;
+function pollTraj() {
+  const now = Date.now();
+  const files = findSessionFiles();
+  const newest = files[0];
+  if (!newest) return;
+  let primary = newest;
+  if (defaultSessionId && newest.sessionId !== defaultSessionId) {
+    const curFile = files.find((f) => f.sessionId === defaultSessionId);
+    if (curFile && now - curFile.mtimeMs < TRAJ_STICKY_MS) primary = curFile;
+  }
+  let st = sessionStates.get(primary.sessionId);
+  if (!st) { st = emptySessionState(primary.sessionId); sessionStates.set(primary.sessionId, st); }
+  if (defaultSessionId !== primary.sessionId) {
+    defaultSessionId = primary.sessionId;
+    st.lastAccessAt = now;
+    if (!st.trackedPath || st.trackedPath !== primary.path) switchToPrimary(primary, st);
+    else pollTrajState(primary, st, now);
+    evictSessionStates(primary.sessionId);
+    return;
+  }
+  st.lastAccessAt = now;
+  if (!st.trackedPath || st.trackedPath !== primary.path) switchToPrimary(primary, st);
+  else pollTrajState(primary, st, now);
+}
+
+function derivePhaseInfo(now = Date.now(), st = currentDefaultState()) {
+  const ev = st.lastEvent;
   let phase = 'idle', phaseSince = null, statusText = '等待轨迹';
-  if (trajState.trackedPath) {
+  if (st.trackedPath) {
     statusText = '已连接，等待活动';
     if (ev) {
       phaseSince = ev.t;
@@ -1815,37 +2196,46 @@ function derivePhaseInfo(now = Date.now()) {
   return { phase, phaseSince, statusText };
 }
 
-function buildDoubaoSnapshot() {
+function buildDoubaoSnapshot(st = currentDefaultState()) {
   const now = Date.now();
-  const ev = trajState.lastEvent;
-  const { phase, phaseSince, statusText } = derivePhaseInfo(now);
-  const steps = trajState.stepHistory || [];
+  const ev = st.lastEvent;
+  const { phase, phaseSince, statusText } = derivePhaseInfo(now, st);
+  const steps = st.stepHistory || [];
   const recent = steps.slice(-10);
   const tpsAvg = recent.length ? round1(recent.reduce((a, b) => a + b.tps, 0) / recent.length) : null;
-  const ttfts = trajState.ttftHistory || [];
+  const ttfts = st.ttftHistory || [];
   const ttftAvg = ttfts.length ? Math.round(ttfts.reduce((a, b) => a + b.ms, 0) / ttfts.length) : null;
-  const tools = trajState.toolHistory || [];
+  const tools = st.toolHistory || [];
   const toolAvg = tools.length ? Math.round(tools.reduce((a, b) => a + b.ms, 0) / tools.length) : null;
   const model = readDoubaoModelSelection();
-  const composition = buildCompositionSnapshot(now);
-  const usage = buildUsageSnapshot(currentConversationId(), now);
-  const effort = buildEffortSnapshot(model);
-  const realSample = buildRealSampleSnapshot(model, now);
-  const context = buildContextSnapshot(model, now, realSample.route || null);
+  const composition = buildCompositionSnapshot(now, st);
+  const cid = currentConversationId(st);
+  const usage = buildUsageSnapshot(cid, now);
+  const ttftFrontend = buildFrontendTtftSnapshot(cid, now);
+  const effort = buildEffortSnapshot(model, st);
+  const realSample = buildRealSampleSnapshot(model, now, st);
+  const context = buildContextSnapshot(model, now, realSample.route || null, st);
   return {
-    ok: !!trajState.trackedPath,
+    ok: !!st.trackedPath,
     estimated: true,
-    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：豆包「上下文用量」真值仅在聊天页前端内存、本地不可读，本卡主数字为本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话构成、token/s、TTFT（发送到首段回复的本地估算）与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；真实余额本地不可读（日志不含余额）',
-    model, effort, usage, context, realSample, quota: buildQuotaSnapshot(model, composition, effort),
+    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：优先实读聊天 IndexedDB 消息缓存中的 ext.context_window_usage（system_prompt + messages + skills + tools，缺失时标「本地不可读」并由本地轨迹重建估算兜底）；本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话可见内容构成、token/s 与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；TTFT 首字延迟优先取自豆包前端日志 e2e_message_trace.first_token_receive_elapsed_ms（实读），无样本时回退本地轨迹间隔估算；真实余额本地不可读（日志不含余额）',
+    session: {
+      id: st.sessionId || null,
+      shortId: st.sessionId ? String(st.sessionId).slice(-6) : null,
+      agentId: st.agentId || null,
+      title: st.title || (st.sessionId && st.trackedPath ? sessionTitleFor(st.trackedPath, st.sessionId, st.primaryMtime) : '') || '',
+      available: !!st.trackedPath,
+    },
+    model, effort, usage, ttftFrontend, context, realSample, quota: buildQuotaSnapshot(model, composition, effort),
     phase, phaseSince, statusText,
     lastEvent: ev, lastEventAt: ev?.t || null,
     idleSec: ev ? round1((now - ev.t) / 1000) : null,
-    lastTTFT: trajState.lastTTFT, ttftAvgMs: ttftAvg, ttftHistory: ttfts.slice(-16),
-    lastStep: trajState.lastStep, tpsAvg, stepHistory: steps.slice(-24),
-    lastTool: trajState.lastTool, toolAvgMs: toolAvg, toolHistory: tools.slice(-12),
-    totals: trajState.totals, lineCount: trajState.lineCount,
+    lastTTFT: st.lastTTFT, ttftAvgMs: ttftAvg, ttftHistory: ttfts.slice(-16),
+    lastStep: st.lastStep, tpsAvg, stepHistory: steps.slice(-24),
+    lastTool: st.lastTool, toolAvgMs: toolAvg, toolHistory: tools.slice(-12),
+    totals: st.totals, lineCount: st.lineCount,
     composition,
-    fileUpdatedAt: trajState.primaryMtime || null,
+    fileUpdatedAt: st.primaryMtime || null,
   };
 }
 
@@ -2306,7 +2696,7 @@ function findCatalogModel(key) {
   return cat.models.find((m) => m.key === raw) || cat.modes.find((m) => m.key === raw) || null;
 }
 
-function buildDoubaoModelsSnapshot(modelSel) {
+function buildDoubaoModelsSnapshot(modelSel, st = currentDefaultState()) {
   const cat = readModelCatalog();
   const currentKey = modelSel && modelSel.available ? modelSel.key : null;
   const current = currentKey ? (cat.models.find((m) => m.key === currentKey) || null) : null;
@@ -2316,7 +2706,7 @@ function buildDoubaoModelsSnapshot(modelSel) {
     models: cat.models.map((m) => ({ ...m, isCurrent: m.key === currentKey })),
     modes: cat.modes.map((m) => ({ ...m, isCurrent: m.key === currentKey })),
     currentKey, current, currentMode, matched: !!(current || currentMode),
-    realSample: buildRealSampleSnapshot(modelSel),
+    realSample: buildRealSampleSnapshot(modelSel, Date.now(), st),
   };
 }
 
@@ -2336,8 +2726,8 @@ function emptyComposition() {
   };
 }
 
-function accumulateComposition(ev) {
-  const comp = trajState.composition;
+function accumulateComposition(ev, st = currentDefaultState()) {
+  const comp = st.composition;
   if (!comp) return;
   const parts = ev.parts || {};
   for (const id of COMP_IDS) {
@@ -2356,25 +2746,25 @@ function accumulateComposition(ev) {
     if (!comp.tools[name]) comp.tools[name] = { name, calls: 0, callTokens: 0, resultTokens: 0 };
     comp.tools[name].calls += 1;
     comp.tools[name].callTokens += Number(tc.tokens) || 0;
-    if (tc.id && trajState.callNames) {
-      trajState.callNames.set(String(tc.id), name);
-      if (trajState.callNames.size > 4000) {
-        const firstKey = trajState.callNames.keys().next().value;
-        if (firstKey !== undefined) trajState.callNames.delete(firstKey);
+    if (tc.id && st.callNames) {
+      st.callNames.set(String(tc.id), name);
+      if (st.callNames.size > 4000) {
+        const firstKey = st.callNames.keys().next().value;
+        if (firstKey !== undefined) st.callNames.delete(firstKey);
       }
     }
   }
   if (ev.role === 'tool') {
-    const name = (ev.toolCallId && trajState.callNames && trajState.callNames.get(String(ev.toolCallId))) || '其他工具';
+    const name = (ev.toolCallId && st.callNames && st.callNames.get(String(ev.toolCallId))) || '其他工具';
     if (!comp.tools[name]) comp.tools[name] = { name, calls: 0, callTokens: 0, resultTokens: 0 };
     comp.tools[name].resultTokens += Number(parts.toolResult) || 0;
   }
   comp.updatedAt = ev.t || comp.updatedAt || Date.now();
-  pushContextEvent(ev);
+  pushContextEvent(ev, st);
 }
 
-function buildCompositionSnapshot(now = Date.now()) {
-  const comp = trajState.composition || emptyComposition();
+function buildCompositionSnapshot(now = Date.now(), st = currentDefaultState()) {
+  const comp = st.composition || emptyComposition();
   const groups = COMP_IDS.map((id) => ({
     id,
     label: COMP_LABELS[id],
@@ -2393,11 +2783,11 @@ function buildCompositionSnapshot(now = Date.now()) {
   }).filter((t) => t.tokens > 0).sort((a, b) => b.tokens - a.tokens);
   return {
     estimated: true,
-    available: !!trajState.trackedPath,
+    available: !!st.trackedPath,
     source: 'doubao-trajectory',
     totalTokens: total,
-    lineCount: trajState.lineCount,
-    updatedAt: comp.updatedAt || trajState.primaryMtime || null,
+    lineCount: st.lineCount,
+    updatedAt: comp.updatedAt || st.primaryMtime || null,
     complete: comp.complete !== false,
     top,
     groups,
@@ -2408,10 +2798,10 @@ function buildCompositionSnapshot(now = Date.now()) {
   };
 }
 
-async function buildHandoff() {
+async function buildHandoff(st = currentDefaultState()) {
   if (REPO && (!gitState.updatedAt || Date.now() - gitState.updatedAt > 4000)) { try { await sampleGit(); } catch {} }
-  const d = buildDoubaoSnapshot();
-  const cw = buildCacheWatchSnapshot();
+  const d = buildDoubaoSnapshot(st);
+  const cw = buildCacheWatchSnapshot(undefined, undefined, st);
   const taskList = [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   const when = new Date().toLocaleString('zh-CN', { hour12: false });
   const lines = [];
@@ -2446,7 +2836,10 @@ async function buildHandoff() {
         : `${Math.round(ctx.usedTokens / 100) / 10}K/${Math.round(ctx.windowTokens / 1000)}K${ctx.pct != null ? ` · ${(ctx.pct * 100).toFixed(1)}%` : ''}`)
       : `~${ctx.usedTokens} tok · 窗口未知`;
     const ctxResetTxt = ctx.boundaryResets ? ` · 估算起点前移 ${ctx.boundaryResets} 次（本地重建口径，非豆包真实压缩/截断）` : '';
-    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话可见内容累计 ~${ctx.totalTokens} tok（仅用于构成分析，不等于当前上下文窗口用量） · 豆包「上下文用量」真值：本地不可读${ctx.windowSource && ctx.windowSource !== 'selected' ? ` · 窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
+    const truthTxt = ctx.truth?.available
+      ? ` · 豆包「上下文用量」真值（聊天 IndexedDB 消息缓存实读）：${Math.round(ctx.truth.usedTokens / 100) / 10}K/${Math.round(ctx.truth.windowTokens / 1000)}K · ${(ctx.truth.pct * 100).toFixed(1)}%`
+      : ' · 豆包「上下文用量」真值：本地不可读';
+    lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话可见内容累计 ~${ctx.totalTokens} tok（仅用于构成分析，不等于当前上下文窗口用量）${truthTxt}${ctx.windowSource && ctx.windowSource !== 'selected' ? ` · 窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
   }
   const usage = d.usage || {};
   if (usage.available) {
@@ -2479,7 +2872,10 @@ async function buildHandoff() {
   const catalog = buildDoubaoModelsSnapshot(d.model);
   const fr = catalog.meta.freshness || {};
   lines.push(`- 豆包模型目录：${catalog.meta.modelCount} 个模型 / ${catalog.meta.modeCount} 个对话模式 · 来源 ${fr.sourceLabel || catalog.meta.sourceLabel || '—'} · ${fr.stale ? 'stale（刷新失败，保留上次有效目录）' : '有效'} · 最近刷新 ${fr.refreshedAt ? new Date(fr.refreshedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'} · 签名 ${fr.sourceSig || '—'}`);
-  lines.push(`- 豆包会话：${d.statusText || '—'} · 估算累计 ${totals.assistantSteps || 0} 步 / ~${totals.tokensEst || 0} tok · 最近步 ${d.lastStep?.tps ?? '—'} tok/s · TTFT（发送到首段回复的本地估算） ${d.lastTTFT ?? '—'} ms`);
+  const ttftTxt = d.ttftFrontend && d.ttftFrontend.available
+    ? `TTFT（前端日志实读） ${d.ttftFrontend.lastMs ?? '—'} ms`
+    : `TTFT（发送到首段回复的本地估算） ${d.lastTTFT ?? '—'} ms`;
+  lines.push(`- 豆包会话：${d.statusText || '—'} · 估算累计 ${totals.assistantSteps || 0} 步 / ~${totals.tokensEst || 0} tok · 最近步 ${d.lastStep?.tps ?? '—'} tok/s · ${ttftTxt}`);
   lines.push(`- 热缓存（本地估算，参考 TTL 可调、本地经验值、非豆包官方缓存时长）：${cw.label}${cw.remainingSec != null ? ` · 参考余量约 ${Math.round(cw.remainingSec)}s / ${cw.ttlSec}s` : ''} · 自动保温 ${cw.autoKeepWarm ? (cw.configured ? '已开启' : '已开启但未配置命令') : '关闭'}`);
   if (taskList.length) {
     lines.push(`- 推送任务：${taskList.map((t) => `${t.task} ${t.progress ?? 0}% ${t.status}${t.stage ? `（${t.stage}）` : ''}`).join('；')}`);
@@ -2498,12 +2894,16 @@ async function buildHandoff() {
   return lines.join('\n');
 }
 
-// ---------------------------------------------------------------- on-demand sampling (zero timers when category closed)
+// ---------------------------------------------------------------- on-demand sampling
+// Stale-while-revalidate: system/process probes are slow on Windows (PowerShell spawn + WMI can take
+// seconds), so HTTP snapshots never wait for a background refresh once a collector has been kicked.
+// The first system request waits once so the initial payload has real CPU/GPU numbers; later polls
+// return the latest completed sample immediately while a new sample runs in the background.
 let sysEnsurePromise = null;
-async function ensureSystemSample() {
-  const now = Date.now();
-  if (now - (sysState.updatedAt || 0) < 700) return;
+let sysAttemptAt = 0;
+function kickSystemRefresh() {
   if (sysEnsurePromise) return sysEnsurePromise;
+  sysAttemptAt = Date.now();
   sysEnsurePromise = (async () => {
     try {
       if (!sysState.updatedAt) { sampleSystem(); await new Promise((r) => setTimeout(r, 120)); }
@@ -2513,17 +2913,43 @@ async function ensureSystemSample() {
   })();
   return sysEnsurePromise;
 }
+async function ensureSystemSample() {
+  const now = Date.now();
+  if (!sysAttemptAt) return kickSystemRefresh();
+  if (now - sysAttemptAt >= 700 && !sysEnsurePromise) kickSystemRefresh();
+  return;
+}
 
 let projectEnsurePromise = null;
+let projectGitPromise = null;
+let projectAttemptAt = 0;
+let projectDoneAt = 0;
+function kickProjectRefresh() {
+  if (projectEnsurePromise) return projectEnsurePromise;
+  projectAttemptAt = Date.now();
+  // sampleGit() runs synchronously up to its first await, so the repo-less branch is visible immediately.
+  const gp = sampleGit();
+  const pp = sampleProcesses();
+  projectGitPromise = gp;
+  const p = Promise.allSettled([gp, pp]).then((rs) => {
+    projectDoneAt = Date.now();
+    if (projectEnsurePromise === p) projectEnsurePromise = null;
+    return rs;
+  });
+  projectEnsurePromise = p;
+  return p;
+}
 async function ensureProjectSample() {
   const now = Date.now();
-  if (gitState.updatedAt && procState.updatedAt && now - Math.min(gitState.updatedAt, procState.updatedAt) < 1000) return;
-  if (projectEnsurePromise) return projectEnsurePromise;
-  projectEnsurePromise = (async () => {
-    try { await Promise.all([sampleGit(), sampleProcesses()]); }
-    finally { projectEnsurePromise = null; }
-  })();
-  return projectEnsurePromise;
+  if (!projectAttemptAt) {
+    // First project request: wait only for the fast git probe; the process probe continues in the background.
+    kickProjectRefresh();
+    try { await projectGitPromise; } catch {}
+    return;
+  }
+  const lastDone = projectDoneAt || projectAttemptAt;
+  if (!projectEnsurePromise && now - lastDone >= 1000) kickProjectRefresh();
+  return;
 }
 
 // ---------------------------------------------------------------- cache watch (continuous, in-memory)
@@ -2588,12 +3014,13 @@ function persistCacheWatchState() {
   } catch {}
 }
 
-function computeCacheInfo(now = Date.now(), phaseOverride) {
-  const ev = trajState.lastEvent;
+function computeCacheInfo(now = Date.now(), phaseOverride, st = currentDefaultState()) {
+  const ev = st.lastEvent;
+  const isDefault = st === currentDefaultState();
   const ttl = cacheWatchCfg.ttlSec;
   const warn = cacheWatchCfg.warnBeforeSec;
-  // Phase is derived directly from trajState: never rebuild the full Doubao snapshot from a cache tick.
-  const phase = phaseOverride || derivePhaseInfo(now).phase;
+  // Phase is derived directly from the selected session state: never rebuild the full Doubao snapshot from a cache tick.
+  const phase = phaseOverride || derivePhaseInfo(now, st).phase;
   let state = 'unknown', label = '未知', ageSec = null, remainingSec = null, anchorAt = null, anchorSource = 'none';
   if (phase === 'generating' || phase === 'tool' || phase === 'waiting_first') {
     state = 'active';
@@ -2601,8 +3028,9 @@ function computeCacheInfo(now = Date.now(), phaseOverride) {
     anchorAt = (ev && ev.t) || now;
     ageSec = 0; remainingSec = ttl; anchorSource = 'in-flight';
   } else {
-    anchorAt = cacheWatchState.lastModelAt || (ev && ev.role === 'assistant' ? ev.t : null) || (ev && ev.t) || trajState.primaryMtime || cacheWatchState.lastSeenUserT || null;
-    anchorSource = cacheWatchState.lastModelAt ? 'assistantEvent' : (ev ? 'lastEvent' : (trajState.primaryMtime ? 'fileMtime' : 'none'));
+    const modelAt = isDefault ? cacheWatchState.lastModelAt : null;
+    anchorAt = modelAt || (ev && ev.role === 'assistant' ? ev.t : null) || (ev && ev.t) || st.primaryMtime || (isDefault ? cacheWatchState.lastSeenUserT : null) || null;
+    anchorSource = modelAt ? 'assistantEvent' : (ev ? 'lastEvent' : (st.primaryMtime ? 'fileMtime' : 'none'));
     if (anchorAt) {
       ageSec = Math.max(0, (now - anchorAt) / 1000);
       remainingSec = Math.max(0, ttl - ageSec);
@@ -2657,7 +3085,8 @@ function runWarmCommand(info) {
 
 function cacheWatchTick() {
   const now = Date.now();
-  const ev = trajState.lastEvent;
+  const def = currentDefaultState();
+  const ev = def.lastEvent;
   if (ev) {
     if (ev.role === 'user' && ev.t !== cacheWatchState.lastSeenUserT) {
       cacheWatchState.lastSeenUserT = ev.t;
@@ -2669,8 +3098,8 @@ function cacheWatchTick() {
       cacheWatchState.lastModelAt = ev.t;
     }
   }
-  if (!cacheWatchCfg.enabled || !cacheWatchCfg.autoKeepWarm || cacheWatchState.warming || !trajState.trackedPath) return;
-  const info = computeCacheInfo(now);
+  if (!cacheWatchCfg.enabled || !cacheWatchCfg.autoKeepWarm || cacheWatchState.warming || !def.trackedPath) return;
+  const info = computeCacheInfo(now, undefined, def);
   if (info.state !== 'cooling' && info.state !== 'cold') return;
   if (!cacheWatchCfg.command) {
     if (now - cacheWatchState.lastWarnLogAt > 60000) {
@@ -2690,9 +3119,9 @@ function cacheWatchTick() {
   runWarmCommand(info).catch(() => { cacheWatchState.warming = false; });
 }
 
-function buildCacheWatchSnapshot(now = Date.now(), phaseOverride) {
-  const info = computeCacheInfo(now, phaseOverride);
-  const ev = trajState.lastEvent;
+function buildCacheWatchSnapshot(now = Date.now(), phaseOverride, st = currentDefaultState()) {
+  const info = computeCacheInfo(now, phaseOverride, st);
+  const ev = st.lastEvent;
   return {
     ...info,
     estimated: true,
@@ -2719,21 +3148,89 @@ function parseModuleSet(u) {
   return new Set(raw.split(',').map((s) => s.trim()).filter(Boolean));
 }
 
-async function getSnapshot(moduleSet = new Set()) {
+function resolveRequestState(sessionParam) {
+  let requested = null, missingId = null;
+  if (sessionParam) {
+    if (SESSION_ID_RE.test(String(sessionParam))) requested = String(sessionParam);
+    else missingId = String(sessionParam).slice(0, 40);
+  }
+  if (requested) {
+    const existing = sessionStates.get(requested);
+    if (existing && existing.trackedPath) {
+      existing.lastAccessAt = Date.now();
+      try {
+        const s = fs.statSync(existing.trackedPath);
+        pollTrajState({ path: existing.trackedPath, sessionId: existing.sessionId, agentId: existing.agentId, size: s.size, mtimeMs: s.mtimeMs }, existing);
+      } catch {}
+      return { st: existing, pinned: true, missingId: null };
+    }
+    let file = findSessionFiles().find((f) => f.sessionId === requested);
+    if (!file) file = findSessionFiles(true).find((f) => f.sessionId === requested);
+    if (file) return { st: getOrCreateSessionState(file), pinned: true, missingId: null };
+    missingId = requested;
+  }
+  if (!defaultSessionId || Date.now() - (currentDefaultState().lastScanAt || 0) > 1200) { try { pollTraj(); } catch {} }
+  return { st: currentDefaultState(), pinned: false, missingId };
+}
+
+function buildSessionsSnapshot(selectedSt, pinned, missingId, now = Date.now()) {
+  const files = findSessionFiles();
+  const selectedId = selectedSt && selectedSt.sessionId || null;
+  const items = files.map((f) => {
+    const st = sessionStates.get(f.sessionId);
+    let phase = 'idle', statusText = '', live = false;
+    if (st && st.trackedPath) {
+      const ph = derivePhaseInfo(now, st);
+      phase = ph.phase; statusText = ph.statusText;
+      live = phase === 'generating' || phase === 'tool' || phase === 'waiting_first';
+    }
+    const title = (st && st.title) || sessionTitleFor(f.path, f.sessionId, f.mtimeMs) || '';
+    return {
+      id: f.sessionId, shortId: String(f.sessionId).slice(-6), title: title || '',
+      agentId: f.agentId || null, mtime: f.mtimeMs, loaded: !!(st && st.trackedPath),
+      phase, statusText, live,
+      isFollow: f.sessionId === defaultSessionId, isSelected: f.sessionId === selectedId,
+    };
+  });
+  if (selectedSt && selectedSt.sessionId && !items.some((i) => i.id === selectedSt.sessionId)) {
+    items.unshift({
+      id: selectedSt.sessionId, shortId: String(selectedSt.sessionId).slice(-6), title: selectedSt.title || '',
+      agentId: selectedSt.agentId || null, mtime: selectedSt.primaryMtime || 0, loaded: true,
+      phase: derivePhaseInfo(now, selectedSt).phase, statusText: derivePhaseInfo(now, selectedSt).statusText, live: false,
+      isFollow: selectedSt.sessionId === defaultSessionId, isSelected: true,
+    });
+  }
+  return {
+    selectedId, followId: defaultSessionId || (files[0] && files[0].sessionId) || null,
+    pinned: !!pinned, missingId: missingId || null, items, count: items.length,
+    note: '多会话常态：每个面板可用 ?session=<id> 固定会话、互不干扰；不带参数时跟随最新活跃会话。',
+  };
+}
+
+async function getSnapshot(moduleSet = new Set(), opts = {}) {
   pruneTasks();
   const cfgObj = typeof fileConfig === 'object' ? fileConfig : {};
   const wantAnd = (name) => moduleSet.has(name) || moduleSet.has('all');
   // Catalog freshness: TTL-gated signature check. Models requests wait for a refresh; base snapshots never block.
   if (wantAnd('models')) await autoCheckCatalog({ wait: true }).catch(() => null);
   else autoCheckCatalog({ wait: false }).catch(() => null);
+  // Resolve the panel's session BEFORE scanning/updating: ?session=<id> pins one session; absent = follow latest.
+  const resolved = resolveRequestState(opts.sessionId || null);
+  const st = resolved.st;
   // Scan the frontend-log tail once per request; usage/real-sample/effort rebuilds reuse the same result.
   logScanDedupe = false;
   scanFrontendLogs();
   logScanDedupe = true;
   let doubao;
-  try { doubao = buildDoubaoSnapshot(); } finally { logScanDedupe = false; }
+  try { doubao = buildDoubaoSnapshot(st); } finally { logScanDedupe = false; }
+  const now = Date.now();
+  if (doubao.session) {
+    doubao.session.pinned = resolved.pinned;
+    doubao.session.missingId = resolved.missingId || null;
+    doubao.session.followId = defaultSessionId || null;
+  }
   const snap = {
-    ts: Date.now(),
+    ts: now,
     server: {
       port: PORT, repoConfigured: !!REPO, pid: process.pid, version: VERSION,
       startedAt: SERVER_STARTED_AT, uptimeSec: Math.round(process.uptime()),
@@ -2742,10 +3239,11 @@ async function getSnapshot(moduleSet = new Set()) {
     },
     tasks: [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt),
     doubao,
-    cacheWatch: buildCacheWatchSnapshot(),
+    sessions: buildSessionsSnapshot(st, resolved.pinned, resolved.missingId, now),
+    cacheWatch: buildCacheWatchSnapshot(now, undefined, st),
     events: feed.slice(0, 30),
   };
-  if (wantAnd('models')) snap.models = buildDoubaoModelsSnapshot(doubao.model);
+  if (wantAnd('models')) snap.models = buildDoubaoModelsSnapshot(doubao.model, st);
   const pending = [];
   const wantSystem = wantAnd('system');
   const wantProject = wantAnd('project');
@@ -2917,12 +3415,20 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, { ok: true, version: VERSION, categories: CATEGORIES, optionalModules: OPTIONAL_MODULES });
       return;
     }
+    if (req.method === 'GET' && u.pathname === '/api/sessions') {
+      if (!defaultSessionId) { try { pollTraj(); } catch {} }
+      const resolved = resolveRequestState(null);
+      sendJson(res, 200, { ok: true, ts: Date.now(), ...buildSessionsSnapshot(resolved.st, false, null, Date.now()) });
+      return;
+    }
     if (req.method === 'GET' && u.pathname === '/api/snapshot') {
-      sendJson(res, 200, await getSnapshot(parseModuleSet(u)));
+      const sidParam = u.searchParams.get('session');
+      sendJson(res, 200, await getSnapshot(parseModuleSet(u), { sessionId: sidParam }));
       return;
     }
     if (req.method === 'GET' && u.pathname === '/api/handoff') {
-      const markdown = await buildHandoff();
+      const th = resolveRequestState(u.searchParams.get('session') || null);
+      const markdown = await buildHandoff(th.st);
       if (u.searchParams.get('format') === 'text') {
         sendEncoded(req, res, 200, 'text/markdown; charset=utf-8', Buffer.from(markdown, 'utf8'));
       } else {
@@ -2942,8 +3448,8 @@ const server = http.createServer(async (req, res) => {
       } else {
         out = await refreshCatalog({ reason: 'manual', forceReparse: force });
       }
-      const doubao = buildDoubaoSnapshot();
-      sendJson(res, 200, { ...out, models: buildDoubaoModelsSnapshot(doubao.model), doubao });
+      const doubao = buildDoubaoSnapshot(currentDefaultState());
+      sendJson(res, 200, { ...out, models: buildDoubaoModelsSnapshot(doubao.model, currentDefaultState()), doubao });
       return;
     }
     if (req.method === 'POST' && u.pathname === '/api/cache/config') {
