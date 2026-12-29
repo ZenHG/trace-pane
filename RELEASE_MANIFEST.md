@@ -64,7 +64,7 @@
 | `metadata.display_description` | 简体中文短简介 | 可选，≤300 字符 |
 | `metadata.icon` | `./assets/icon.png`，PNG 512×512，约 322KB | 可选，`./` 开头，包内 PNG/JPG，512×512，≤500KB |
 | 包结构 | ZIP 根目录直接含 `SKILL.md`，共 17 个条目 | ZIP ≤16MB、条目 ≤1024、单文件 ≤2MB、解压总量 ≤16MB |
-| 实际体积 | ZIP 约 482KB，解压约 842KB，最大单文件 `server.mjs` 约 160KB | 均远低于上限 |
+| 实际体积 | ZIP 约 482KB，解压约 842KB，最大单文件 `selftest.mjs` 约 161KB | 均远低于上限 |
 
 - 子目录 `assets/` 仅存放图标；其余交付文件平铺在根目录，符合“目录结构可按任务需要组织”。
 - 图标不影响上传与运行；不配置图标时豆包使用 `name` / `description` 作为展示信息。上架「豆包推荐」商店需要企业资质与平台审核，个人使用走「上传技能」即可。

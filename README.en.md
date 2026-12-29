@@ -106,7 +106,7 @@ Without a configured repository, the Git area shows “未配置监测仓库” 
 
 - The default reference TTL `180s` and warning `45s` can be edited in the hot-cache card (presets 60/15, 120/30, 180/45, 300/75, or custom; TTL clamped to 15–3600s, warning to 5–TTL).
 - States use fuzzy wording: 热 / 温 / 可能将冷 / 可能已冷 / 模型活跃中 / 工具执行中 / 等待首字, with no exact countdown. The reference TTL is an empirical local value, **not an official Doubao cache duration**.
-- **Auto keep-warm is off by default.** When enabled, the service runs a single local executable with arguments **without a shell** when the cache may be getting cold (supports `{project}` / `{remaining}` placeholders; 15s timeout, cooldown, and per-session limit; rejects shell metacharacters `| & ; > < $ \``). This is not a sandbox — only configure commands you trust. For public or shared setups keep it off or set `TRACE_PANE_DISABLE_KEEP_WARM=1` to hard-disable it (neither the UI nor the API can re-enable it then).
+- **Auto keep-warm is off by default.** When enabled, the service runs a single local executable with arguments **without a shell** when the cache may be getting cold (supports `{project}` / `{remaining}` placeholders; 15s timeout, cooldown, and per-session limit; rejects shell metacharacters `` | & ; > < $ ` ``). This is not a sandbox — only configure commands you trust. For public or shared setups keep it off or set `TRACE_PANE_DISABLE_KEEP_WARM=1` to hard-disable it (neither the UI nor the API can re-enable it then).
 
 ### Uninstall and cleanup
 
