@@ -17,7 +17,7 @@ metadata:
 
 ## 路径定位
 
-优先用环境变量 `TRACE_PANE_HOME`；若技能加载时给出了本 `SKILL.md` 的绝对路径，先把其所在目录作为第一个候选（完整安装时该目录就有 `launch.ps1`）；否则按顺序探测本机常见位置。**每个候选目录都必须自身包含 `launch.ps1`**（不是它的子目录）。若完整技能包被解压/安装到其它目录，把 `$mon` 直接设为**同时包含本 SKILL.md 与 `launch.ps1` 的目录**；探测不到时向用户确认技能包/仓库所在目录，不要反复盲试。
+优先用环境变量 `TRACE_PANE_HOME`（可指向任意盘符/目录，例如 `D:\Tools\trace-pane`）；若技能加载时给出了本 `SKILL.md` 的绝对路径，先把其所在目录作为第一个候选（完整安装时该目录就有 `launch.ps1`）；否则按顺序探测本机常见位置。**每个候选目录都必须自身包含 `launch.ps1`**（不是它的子目录）。若完整技能包被解压/安装到其它目录（不要求 C 盘），把 `$mon` 直接设为**同时包含本 SKILL.md 与 `launch.ps1` 的目录**；探测不到时向用户确认技能包/仓库所在目录，不要反复盲试。
 
 ```powershell
 # 豆包工作 PowerShell 可能不继承系统 PATH，先合并注册表 PATH
@@ -27,7 +27,7 @@ $mon = $env:TRACE_PANE_HOME
 if ($mon -and -not (Test-Path -LiteralPath (Join-Path $mon 'launch.ps1'))) { $mon = $null }
 if (-not $mon) {
   $cands = @(
-    # 若已知本 SKILL.md 的绝对路径，把 (Split-Path '<该 SKILL.md 路径>' -Parent) 放在这里最前
+    # 若已知本 SKILL.md 的绝对路径（任何盘符，如 D:\Tools\trace-pane\SKILL.md），把 (Split-Path '<该 SKILL.md 路径>' -Parent) 放在这里最前
     (Get-Location).Path,
     (Join-Path (Get-Location).Path 'dist\trace-pane'),
     (Join-Path $env:USERPROFILE 'trace-pane'),
@@ -43,10 +43,10 @@ if (-not $mon) {
     if ($mon) { break }
   }
 }
-if (-not $mon) { throw '未定位到会话轨迹窗目录：请把完整技能包（含 SKILL.md 与 launch.ps1，来自 Releases 的 ZIP 或仓库 dist\trace-pane）解压到任意目录，再设置 TRACE_PANE_HOME 或把 $mon 设为该目录' }
+if (-not $mon) { throw '未定位到会话轨迹窗目录：请把完整技能包（含 SKILL.md 与 launch.ps1，来自 Releases 的 ZIP 或仓库 dist\trace-pane）解压到任意盘符目录（例如 D:\Tools\trace-pane 或 %USERPROFILE%\trace-pane），再设置 TRACE_PANE_HOME 或把 $mon 设为该目录' }
 ```
 
-> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.1.zip` 解压到独立目录（例如 `%USERPROFILE%\trace-pane`），再设置 `TRACE_PANE_HOME` 指向该目录。
+> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.1.zip` 解压到任意盘符的独立目录（例如 `D:\Tools\trace-pane`，不要求 C 盘），再设置用户环境变量 `TRACE_PANE_HOME` 指向该目录（如 `[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，新开终端/重启豆包后生效）。
 
 ## 首次使用（Agent 检查顺序）
 

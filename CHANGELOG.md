@@ -32,6 +32,7 @@
 - **修复技能调用卡住**：`SKILL.md` 启动/停止命令改为在当前 PowerShell 直接 `& "$mon\launch.ps1"`，避免在 Agent 工具中套 `powershell -File` 时 Node 子进程继承输出管道导致命令不返回；并明确默认动作为选中技能即用 `sidebar_create_tab` 打开看板。完整技能包（17 个文件）同步安装到 `.user_skills\trace-pane`。
 - **修复当前模型读取失败（导致首卡「未读到豆包模型 / 窗口未知」）**：`mode_select_value` 改为按 Chromium Local Storage 的 LevelDB 表/WAL 格式解析（并保留旧版原始字节扫描兜底），不再因值长度 varint 中出现可打印字节而漏读；`selftest.mjs` 的同步扫描逻辑一并修正。
 - **修复临界百分比四舍五入**：估算用量略低于窗口（如 99.96%）时显示 `99.9%`，不再向上取整成误导性的 `100.0%`（真正超窗仍标「估算超窗」）。
+- **安装位置说明（任意盘符）**：README（中/英）与 `SKILL.md` 明确不要求装在 C 盘——脚本按自身目录定位、不写死盘符、不使用硬链接/符号链接；自定义目录（如 `D:\Tools\trace-pane`）可用 `TRACE_PANE_HOME` 指定，移动目录后重跑 `install-autostart.ps1` 更新自启快捷方式。
 
 ## 更早的预发布记录
 

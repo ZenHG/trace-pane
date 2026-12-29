@@ -38,6 +38,7 @@ More details:
 
 - **Pinned entry**: after installing, add the「会话轨迹窗」skill in「工作台 → 创建/自定义工作台」to launch it from the workbench list.
 - **Upgrade / reinstall**: use「技能 → 管理」to replace or remove the old skill, then upload the new ZIP.
+- **Install location (any drive)**: C: is not required. Extract the full package to any drive/folder (for example `D:\Tools\trace-pane` or `%USERPROFILE%\trace-pane`); every script resolves paths relative to its own folder, with no hardcoded `C:` and no hard links or symlinks. If the uploaded skill cannot find the runtime files automatically, set the user environment variable `TRACE_PANE_HOME` to that folder (`[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`, then reopen the terminal/Doubao). The shortcut created by `install-autostart.ps1` points to the current folder; rerun it after moving the folder or switching drives.
 - **What is in the package**: 17 files — `SKILL.md`, `assets/icon.png`, and 15 root files. `metadata.icon` is an optional display field in Doubao's skill spec (512×512 PNG, ≤500KB); the skill uploads and runs without an icon.
 - **About the Doubao skill store**: listing in「豆包推荐」requires enterprise qualification and platform review; personal use goes through「上传技能」and does not depend on the store. Matching relies on the name and description in `SKILL.md`, so trigger the skill with `trace-pane` /「会话轨迹窗」or phrases like context usage, quota consumption, or hot cache.
 
