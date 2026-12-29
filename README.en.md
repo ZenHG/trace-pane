@@ -46,6 +46,7 @@ More details:
 | Symptom | Cause and fix |
 | --- | --- |
 | Upload fails saying `SKILL.md` is missing | The ZIP root must contain `SKILL.md` directly. Upload the Release asset as-is; do not re-zip inside an extra folder. |
+| Multiple similar skills or old names in the skill list | A normal install creates only one `trace-pane` (shown as「会话轨迹窗」). `trace-lens` and `local-session-monitor` are retired development names and appear only if an early preview was installed: remove the old entries in「技能 → 管理」and restart Doubao. Release packages do not create these duplicates. |
 | Skill says Node.js is missing or too old | Install [Node.js LTS](https://nodejs.org/) (18+) and retry, or set `NODE_EXE` to an existing `node.exe`. |
 | Skill runs but no dashboard opens | Check whether the service is running: `http://127.0.0.1:47831/api/health` should return `{"ok":true,...}`. On failure, inspect the end of `logs\server.err.log` in the skill folder (common causes: port in use, Node not installed). |
 | Port 47831 is already in use | By default it **does not auto-increment**. Free the port or change it (see “Port selection and conflicts” below). |
