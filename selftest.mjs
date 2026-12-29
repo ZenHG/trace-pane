@@ -412,10 +412,10 @@ check('system 请求不携带 git / processes / models', !('git' in (sys.json ||
 const proj = await fetchJson(`${BASE}/api/snapshot?modules=project`);
 const repoConfigured = snap.server?.repoConfigured === true;
 const projGitOk = repoConfigured
-  ? proj.json?.git?.ok === true
-  : (proj.json?.git?.ok === false && proj.json?.git?.configured === false && proj.json?.git?.repo === null && /未配置/.test(proj.json?.git?.error || ''));
-check('按需 project：Git 边界（未配置 repo 时不执行 git、不暴露仓库路径）+ 进程', proj.status === 200 && projGitOk && proj.json?.processes,
-  `configured=${repoConfigured} branch=${proj.json?.git?.branch} changes=${proj.json?.git?.changeTotal} procs=${proj.json?.processes?.items?.length}`);
+  ? proj.json?.git?.ok === true && ['env', 'config', 'local', 'auto'].includes(proj.json?.git?.source)
+  : (proj.json?.git?.ok === false && proj.json?.git?.configured === false && proj.json?.git?.repo === null && proj.json?.git?.source === 'none' && /未配置/.test(proj.json?.git?.error || ''));
+check('按需 project：Git 边界（已配置/自动识别时只回传目录名；未配置时显示引导且不暴露仓库路径）+ 进程', proj.status === 200 && projGitOk && proj.json?.processes,
+  `configured=${repoConfigured} source=${proj.json?.git?.source} branch=${proj.json?.git?.branch} changes=${proj.json?.git?.changeTotal} procs=${proj.json?.processes?.items?.length}`);
 check('project 请求不携带 system / gpu / models', !('system' in (proj.json || {})) && !('gpu' in (proj.json || {})) && !('models' in (proj.json || {})));
 {
   // 进程命令行脱敏实测：真实启动一个带“scripts”路径的 node 子进程，确认快照里只保留 …\文件名
@@ -990,7 +990,10 @@ const simpleUsage = (total, label, text) => ({
 });
 const sendLine = ({ ts, effort, model, key, cid, event }) => `info: {"eventName":"${event || 'message_send'}","meta":{"conversation_id":"${cid}","query_send_timestamp":${ts},"reasoning_effort":"${effort}","model_name":"${model}","model_item_key":"${key}","mode_type":"work_task","page_role":"mainagent"}}`;
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-'));
+// Resolve 8.3 short TEMP paths (e.g. C:\Users\ADMINI~1\...) to their canonical long form so the
+// server's fs.watch calls do not hit libuv's path-prefix assertion on Windows.
+const canonicalTmp = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+const tmp = canonicalTmp(fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-')));
 let child = null;
 try {
   fs.copyFileSync(path.join(__dirname, 'server.mjs'), path.join(tmp, 'server.mjs'));
@@ -1562,7 +1565,7 @@ try {
 
 // ---------------------------------------------------------------- 9. Isolated server B: real launcher IndexedDB copy (live source + failure + recovery)
 section('隔离实例 B：真实启动器 IndexedDB 副本 → 纯 Node 实时解析 / 失败保留 / 恢复');
-const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-idb-'));
+const tmpB = canonicalTmp(fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-idb-')));
 let childB = null;
 try {
   const idbCopy = path.join(tmpB, 'idb-copy');
@@ -1667,7 +1670,7 @@ try {
 
 // ---------------------------------------------------------------- 10. Optional port fallback / discovery
 section('可选端口顺延：端口占用时不误认其他服务、run/server.port 发现与 report/launch 复用');
-const tmpC = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-port-'));
+const tmpC = canonicalTmp(fs.mkdtempSync(path.join(os.tmpdir(), 'trace-pane-selftest-port-')));
 let childC = null;
 let dummyC = null;
 try {
@@ -1710,7 +1713,7 @@ try {
     } catch (e) { attemptErr = `dummy 监听 ${basePort} 失败：${e?.message || e}`; dummyC = null; continue; }
     cfgC.port = basePort;
     fs.writeFileSync(path.join(tmpC, 'config.json'), JSON.stringify(cfgC, null, 2));
-    baseEnvC = { ...process.env, TRACE_PANE_PORT: String(basePort), TRACE_PANE_PORT_AUTO: '',
+    baseEnvC = { ...process.env, TRACE_PANE_PORT: String(basePort), TRACE_PANE_PORT_AUTO: '', TRACE_PANE_REPO: '', TRACE_PANE_CWD: '',
       DOUBAO_SESSIONS_DIR: emptyC, DOUBAO_LOCAL_STORAGE_DIR: emptyC, DOUBAO_FRONTEND_LOG_DIR: emptyC, DOUBAO_LAUNCHER_IDB_DIR: emptyC };
     childC = spawn(process.execPath, [path.join(tmpC, 'server.mjs')], { cwd: tmpC, windowsHide: true, stdio: 'ignore', env: baseEnvC });
     actualPort = basePort + 1;
@@ -1767,6 +1770,98 @@ try {
   check('显式关闭自动顺延（portAutoIncrement/环境变量=0）时端口被占用仍快速失败并退出 2',
     failFast.status === 2 && new RegExp(`port ${basePort} already in use`).test(failFast.stderr || ''),
     `exit=${failFast.status} err=${shortText(String(failFast.stderr || '').trim().split(/\r?\n/)[0] || '', 80)}`);
+
+  // ---- Zero-config / in-panel repository setup (other users: no env var, no tracked config edits)
+  if (upC) {
+    const project0 = await fetchJson(`${cBase}/api/snapshot?modules=project`);
+    const g0 = project0.json?.git || {};
+    check('未配置且不在 Git 仓库内：工程模块返回温和引导（configured=false / source=none / repo=null），不把未配置当故障',
+      project0.status === 200 && g0.configured === false && g0.ok === false && g0.source === 'none' && g0.repo === null && /未配置监测仓库/.test(g0.error || ''),
+      `configured=${g0.configured} source=${g0.source} err=${shortText(String(g0.error || ''), 44)}`);
+    const htmlC = await fetch(`${cBase}/`);
+    const htmlCText = await htmlC.text();
+    check('前端包含仓库引导表单（输入框 + 开始监测按钮 + 保存到本地配置的说明），未配置时用户可直接在面板完成配置',
+      htmlC.status === 200 && htmlCText.includes('data-repo-input') && htmlCText.includes('data-action="repo-save"') &&
+      htmlCText.includes('repo-setup') && htmlCText.includes('config.local.json') && htmlCText.includes('/api/repo'));
+    const badEmpty = await postJson(`${cBase}/api/repo`, { repo: '   ' });
+    const badMissingPath = path.join(tmpC, 'no-such-repo-dir');
+    const badMissing = await postJson(`${cBase}/api/repo`, { repo: badMissingPath });
+    const notGitDir = path.join(tmpC, 'not-a-git-dir');
+    fs.mkdirSync(notGitDir, { recursive: true });
+    const badNotGit = await postJson(`${cBase}/api/repo`, { repo: notGitDir });
+    check('POST /api/repo 输入校验：空路径 / 目录不存在 / 非 Git 目录均返回 400 清晰中文错误，且不回显绝对路径',
+      badEmpty.status === 400 && !!badEmpty.json?.error &&
+      badMissing.status === 400 && !!badMissing.json?.error && !badMissing.text.includes(tmpC) && !badMissing.text.includes('no-such-repo-dir') &&
+      badNotGit.status === 400 && /Git 仓库/.test(badNotGit.json?.error || '') && !badNotGit.text.includes(tmpC) && !badNotGit.text.includes('not-a-git-dir'),
+      `empty=${badEmpty.status} missing=${badMissing.status} notGit=${badNotGit.status}`);
+
+    const gitExeC = process.env.GIT_EXE || [
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Git', 'cmd', 'git.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Git', 'bin', 'git.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Git', 'mingw64', 'bin', 'git.exe'),
+    ].find((p) => p && fs.existsSync(p)) || 'git';
+    const demoRepo = path.join(tmpC, 'demo-repo');
+    const demoSub = path.join(demoRepo, 'packages', 'app');
+    fs.mkdirSync(demoSub, { recursive: true });
+    fs.writeFileSync(path.join(demoRepo, 'README.md'), '# demo repository\n');
+    const gitInit = spawnSync(gitExeC, ['init', '-q', demoRepo], { encoding: 'utf8', timeout: 8000 });
+    let gitReady = gitInit.status === 0;
+    if (gitReady) {
+      const g = (args) => spawnSync(gitExeC, ['-C', demoRepo, ...args], { encoding: 'utf8', timeout: 8000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      g(['config', 'user.name', 'selftest']);
+      g(['config', 'user.email', 'selftest@example.invalid']);
+      g(['add', 'README.md']);
+      const commitRes = g(['commit', '-q', '-m', 'init demo repo']);
+      gitReady = commitRes.status === 0;
+      if (gitReady) fs.writeFileSync(path.join(demoRepo, 'WIP.txt'), 'work in progress\n');
+    }
+    if (!gitReady) console.log('WARN  未能初始化临时 Git 仓库，跳过仓库保存断言：' + shortText(String(gitInit.stderr || gitInit.stdout || gitInit.error || ''), 80));
+    const expectedRoot = (() => { try { return fs.realpathSync.native(demoRepo); } catch { return path.resolve(demoRepo); } })();
+    const saved = await postJson(`${cBase}/api/repo`, { repo: demoSub });
+    const savedText = JSON.stringify(saved.json || {});
+    let localCfg = null; try { localCfg = JSON.parse(fs.readFileSync(path.join(tmpC, 'config.local.json'), 'utf8')); } catch {}
+    let savedProj = null;
+    for (let i = 0; i < 12; i++) {
+      const r = await fetchJson(`${cBase}/api/snapshot?modules=project`);
+      savedProj = r.json?.git || null;
+      if (savedProj?.ok) break;
+      await sleep(150);
+    }
+    check('POST /api/repo 保存面板路径：子目录解析到 Git 根目录、立即只读采集、仅回传目录名，并持久化到本机 config.local.json',
+      gitReady && saved.status === 200 && saved.json?.ok === true && saved.json?.git?.ok === true && saved.json?.git?.configured === true &&
+      saved.json?.git?.repo === 'demo-repo' && saved.json?.git?.source === 'local' && !!saved.json?.git?.branch && saved.json?.git?.changeTotal >= 1 &&
+      saved.json?.git?.commit?.short && !savedText.includes(tmpC) && savedText.includes('WIP.txt') && !savedText.includes('packages') &&
+      savedProj?.ok === true && savedProj?.repo === 'demo-repo' && savedProj?.branch === saved.json?.git?.branch &&
+      localCfg?.repo === expectedRoot,
+      `gitReady=${gitReady} status=${saved.status} repo=${saved.json?.git?.repo} source=${saved.json?.git?.source} branch=${saved.json?.git?.branch} changes=${saved.json?.git?.changeTotal} localCfg=${localCfg ? 'saved' : 'missing'}`);
+    const lockRes = await postJson(`${cBase}/api/repo`, { repo: demoRepo });
+    check('再次保存同一仓库（面板设置来源）成功热切换，不要求重启；响应仍不含绝对路径',
+      lockRes.status === 200 && lockRes.json?.ok === true && lockRes.json?.git?.repo === 'demo-repo' && !JSON.stringify(lockRes.json || {}).includes(tmpC),
+      `status=${lockRes.status} repo=${lockRes.json?.git?.repo}`);
+    if (gitReady) {
+      const autoDir = path.join(tmpC, 'auto-install');
+      fs.mkdirSync(autoDir, { recursive: true });
+      for (const f of ['server.mjs', 'index.html', 'models.json']) fs.copyFileSync(path.join(__dirname, f), path.join(autoDir, f));
+      const cfgD = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+      const portD = await getFreePort();
+      cfgD.port = portD; cfgD.repo = ''; cfgD.catalog = { autoRefresh: false, refreshTtlSec: 300, sourceDir: '', fixtureFile: '' };
+      fs.writeFileSync(path.join(autoDir, 'config.json'), JSON.stringify(cfgD, null, 2));
+      const childD = spawn(process.execPath, [path.join(autoDir, 'server.mjs')], {
+        cwd: demoRepo, windowsHide: true, stdio: 'ignore',
+        env: { ...process.env, TRACE_PANE_REPO: '', TRACE_PANE_CWD: '', TRACE_PANE_PORT: String(portD),
+          DOUBAO_SESSIONS_DIR: emptyC, DOUBAO_LOCAL_STORAGE_DIR: emptyC, DOUBAO_FRONTEND_LOG_DIR: emptyC, DOUBAO_LAUNCHER_IDB_DIR: emptyC },
+      });
+      try {
+        let upD = false, dGit = null;
+        for (let i = 0; i < 40; i++) { await sleep(150); try { const h = await fetchJson(`http://127.0.0.1:${portD}/api/health`); if (h.status === 200) { upD = true; break; } } catch {} }
+        let dText = '';
+        if (upD) { const r = await fetchJson(`http://127.0.0.1:${portD}/api/snapshot?modules=project`); dGit = r.json?.git || {}; dText = r.text || ''; }
+        check('零配置自动识别：工具目录不在 Git 仓库、但从 Git 仓库目录启动（或直接运行克隆仓库）时自动监测该仓库（source=auto，不泄露绝对路径）',
+          upD && dGit?.ok === true && dGit?.configured === true && dGit?.source === 'auto' && dGit?.repo === 'demo-repo' && !dText.includes(tmpC),
+          `up=${upD} source=${dGit?.source} repo=${dGit?.repo} branch=${dGit?.branch}`);
+      } finally { try { childD.kill(); } catch {} await sleep(200); }
+    }
+  }
 } catch (e) {
   check('可选端口顺延测试执行', false, String(e?.stack || e));
 } finally {

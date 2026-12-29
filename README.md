@@ -86,7 +86,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall-autostart.ps1
 | 分类 | 默认 | 采集方式 | 内容 |
 | --- | --- | --- | --- |
 | **当前会话 · 实时观测** | 展开 | 常驻轻量只读 | 首卡：模型与状态、**上下文用量双轨**（优先实读聊天 IndexedDB 缓存里的豆包真值，主数字如 `220.2K / 300.0K · 73.4%` + 本地重建估算参考行；未命中时真值位标「本地不可读」+ 估算主数字带 `≈`，如 `≈ 11.4K / 300.0K · 3.8%`；超窗显示 `≈ ≥300.0K / 300.0K · 估算超窗`）→ 3 个 KPI（首字延迟 TTFT / 热缓存状态 / 最近计费轮消耗）→ 会话细节折叠（模型键、发送采样、模型链路对照、思考强度、模型配置、轨迹）→ 上下文构成（真值 4 分量 + 轨迹可见内容估算）→ 吞吐与首字 → 额度消耗 → 热缓存守卫（参考 TTL/预警可调 + 自动保温） |
-| **工程与构建** | 关闭 | 展开才采集 `project` | Git 状态、推送任务、活动构建进程、最近动态；未配置监测仓库时不读取任何仓库 |
+| **工程与构建** | 关闭 | 展开才采集 `project` | Git 状态、推送任务、活动构建进程、最近动态；未配置监测仓库时可在本机面板内填写仓库路径（也支持 `TRACE_PANE_REPO` 或 `config.json.repo`），默认不扫描其他目录 |
 | **模型一览** | 关闭 | 展开才读取 `models` | 实时解析豆包本地菜单的模型/对话模式/家族、思考档位与价格倍率；签名 + TTL（默认 300s）保鲜、手动「↻ 刷新目录」；失败标 stale 并保留上次有效目录 |
 | **系统与硬件** | 关闭（置底） | 展开才采集 `system` | CPU / 内存 / 磁盘 / GPU |
 
@@ -114,7 +114,7 @@ node report.mjs --task "build" --progress 100 --status done
 node report.mjs --clear
 ```
 
-未配置监测仓库时，工程栏的 Git 区显示「未配置监测仓库」，不读取任何其他仓库；需要时用环境变量 `TRACE_PANE_REPO` 或 `config.json` 的 `repo` 显式指定（默认 `repo` 为空）。
+监测仓库按以下顺序解析：环境变量 `TRACE_PANE_REPO` → `config.json` 的 `repo` → 面板保存的本机 `config.local.json` → **零配置自动识别**（工具自身所在目录、`launch.ps1`/`TRACE_PANE_CWD` 记录的启动时所在目录或进程工作目录位于某个 Git 仓库内时，自动监测该仓库）。以上都没有命中时，工程栏的 Git 区显示「未配置监测仓库」引导：直接在输入框填写本机 Git 仓库的文件夹路径（仓库根目录或任意子目录均可）并点「开始监测」，服务会校验后解析到仓库根目录、立即只读采集并热切换，同时保存到被 `.gitignore` 忽略的 `config.local.json`（不修改受版本控制的 `config.json`，无需重启）；已是监测中的仓库也可展开「更换监测仓库」切换。面板路径只在本机进程内用于执行 git，任何 API 与页面都只回传仓库目录名；默认 `config.json` 的 `repo` 为空，未命中上述情况时不扫描任何目录。
 
 ### 热缓存参考与自动保温
 
@@ -134,8 +134,8 @@ node report.mjs --clear
 - **同源写入门禁**：`POST` 接口要求 `Origin/Referer`（若存在）为本机同源、`Sec-Fetch-Site`（若存在）为 `same-origin` 或 `none`、自定义头 `X-Trace-Pane: 1`、`Content-Type: application/json`；不返回任何 CORS 允许头，`OPTIONS` 预检直接 405。跨站网页无法触发写操作或读取响应。
 - **输入与响应边界**：请求体上限 64KB（超限 413）；非法/空 JSON 或非对象 400；错误 Content-Type 415；未知路由 404；静态路由只提供 `/` 与 `/index.html`，不提供目录映射或状态/日志文件。所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN`、`Cross-Origin-Resource-Policy: same-origin` 与 CSP（`default-src 'self'`，允许同页内联脚本/样式）。
 - **不联网、不外发**：服务只读本机豆包数据，不访问外网、不写入豆包数据库、不向任何远端发送数据。只有展开「系统与硬件」时才会在本机读取主机名、CPU 型号与资源数值，这些信息不进入默认快照、不写入日志、不外发。
-- **隐私脱敏**：`/api/health`、默认快照、模型目录来源、启动日志与页脚不输出本机用户名、Profile 目录、仓库绝对路径或内网地址；默认 `config.json` 的 `repo` 为空，未配置时不读取任何仓库。工程栏进程命令中的本机绝对路径统一脱敏为 `…\文件名`；已配置 `repo` 时 API 也只回传目录名。
-- **运行期数据**：只写入技能包目录的 `state/`、`logs/`、`run/`，均在 `.gitignore` 与发布包排除清单中，不随仓库或技能 ZIP 分发。`state/session-metrics.json` 等文件含本机轨迹路径引用，请勿公开分享。
+- **隐私脱敏**：`/api/health`、默认快照、模型目录来源、启动日志与页脚不输出本机用户名、Profile 目录、仓库绝对路径或内网地址；默认 `config.json` 的 `repo` 为空，未配置且未自动识别时不读取任何仓库；自动识别只检查工具目录与启动/工作目录本身是否位于 Git 工作树内，不遍历其他目录。工程栏进程命令中的本机绝对路径统一脱敏为 `…\文件名`；任何情况下 API 都只回传仓库目录名（`POST /api/repo` 保存路径时同样只回传目录名，完整路径只保存在本机被忽略的 `config.local.json` 中）。
+- **运行期数据**：只写入技能包目录的 `state/`、`logs/`、`run/`（以及在面板保存监测仓库时写入被 `.gitignore` 忽略的 `config.local.json`），均在 `.gitignore` 与发布包排除清单中，不随仓库或技能 ZIP 分发。`state/session-metrics.json` 等文件含本机轨迹路径引用，请勿公开分享。
 - **上传技能包 ≠ 上传本地数据**：把 ZIP 上传到豆包技能库时，上传的是技能包里的开源代码与文档（17 个文件），不包含你的 `state/`、`logs/`、会话内容或任何本地数据。
 - **安全边界**：以上防护针对浏览器跨站/跨源与 DNS 重绑定；不隔离同一系统用户下的其他本机进程。发现安全问题请走 [私有漏洞报告](https://github.com/ZenHG/trace-pane/security/advisories/new)。
 
@@ -162,7 +162,7 @@ node selftest.mjs  # 全量本机自检（需要 Windows + 豆包桌面端数据
 ```
 
 - `npm run check` 与 `npm run hygiene` 是离线、跨平台的，GitHub Actions 在 Ubuntu 上运行这两项（见 `.github/workflows/ci.yml`）。
-- `node selftest.mjs` 面向当前 Windows 本机环境，覆盖：HTTP 服务与安全/隐私回归、gzip、四分类与懒加载、模型目录 live 解析与 stale 降级、发送记录采样与模型链路对照、额度消耗去重与 `latestCharged`、上下文双轨 10 步重建、端口顺延与已有实例复用、无头 Chromium 渲染与 CDP 交互、按卡 DOM 复用与偏好迁移等。
+- `node selftest.mjs` 面向当前 Windows 本机环境，覆盖：HTTP 服务与安全/隐私回归、gzip、四分类与懒加载、模型目录 live 解析与 stale 降级、发送记录采样与模型链路对照、额度消耗去重与 `latestCharged`、上下文双轨 10 步重建、端口顺延与已有实例复用、面板内保存监测仓库（输入校验 / 持久化 / 只回传目录名）与零配置自动识别、无头 Chromium 渲染与 CDP 交互、按卡 DOM 复用与偏好迁移等。
 - 自检包含**实时断言**，与当前机器状态耦合：要求豆包桌面端数据与当前模型菜单结构可读、本机 WMI 能读到子进程命令行，并要求当前会话最近一次发送/计费属于模型目录里的对话模型。如果最近一笔计费来自图片生成等非对话模型，看板会按设计显示「检测到模型路由/切换」「窗口未知」，对应的 6 项固定断言会失败——这是诚实行为而非代码回归；隔离夹具覆盖其余确定性分支。
 - 本项目完整本机自检在 Windows + 豆包桌面端数据 + 无头 Chromium/Edge 环境下通过；本机后续实测记录见本地开发笔记（不入库）。
 
@@ -173,7 +173,8 @@ node selftest.mjs  # 全量本机自检（需要 Windows + 豆包桌面端数据
 | `TRACE_PANE_HOME` | 技能包/仓库目录（`SKILL.md` 与 `launch.ps1` 所在目录；优先用于技能定位） |
 | `TRACE_PANE_PORT` | 覆盖监听端口（默认 47831；`launch.ps1`、`server.mjs`、`report.mjs` 共用，优先于 `config.json.port`） |
 | `TRACE_PANE_PORT_AUTO` | `1`/`true` 开启可选有界自动顺延，`0`/`false` 关闭（覆盖 `config.json.portAutoIncrement`） |
-| `TRACE_PANE_REPO` | 显式指定「工程与构建」监测的仓库（不设且 `config.json.repo` 为空时不读取任何仓库） |
+| `TRACE_PANE_REPO` | 显式指定「工程与构建」监测的仓库（优先级最高；不设且 `config.json.repo`、`config.local.json` 为空且未自动识别时不读取任何仓库） |
+| `TRACE_PANE_CWD` | 可选；`launch.ps1` 自动传入调用时所在目录，用于零配置识别调用处所在的 Git 仓库（直接运行 `server.mjs` 时默认用进程工作目录） |
 | `TRACE_PANE_DISABLE_KEEP_WARM` | 设为 `1` 时硬性禁用自动保温命令（清空命令并拒绝 UI/API 重新启用） |
 | `NODE_EXE` | `launch.ps1` 指定 `node.exe` 的完整路径 |
 | `DOUBAO_PROFILE_DIR` | 覆盖豆包 Profile 目录（默认自动探测本机工作区所属 Profile 或最近活跃的 `Profile *`） |

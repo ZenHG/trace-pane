@@ -3,6 +3,9 @@ $ErrorActionPreference = 'Stop'
 
 $dir = $PSScriptRoot
 if (-not $dir) { $dir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+# Caller's working directory (before launch.ps1 switches the server to $dir), used only as a
+# zero-config hint to auto-detect a Git repository the user launched the dashboard from.
+$callerCwd = (Get-Location).Path
 
 # Doubao desktop shells do not inherit the user PATH; merge registry PATH for this process and its children.
 $env:PATH = ((@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) | Where-Object { $_ }) -join ';') + ';' + $env:PATH
@@ -74,6 +77,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $dir 'logs'), (Join-Path $d
 
 $outLog = Join-Path $dir 'logs\server.out.log'
 $errLog = Join-Path $dir 'logs\server.err.log'
+if ($callerCwd) { $env:TRACE_PANE_CWD = $callerCwd }
 $argLine = '"' + $server + '"'
 $p = Start-Process -FilePath $node -ArgumentList $argLine -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
 Set-Content -LiteralPath (Join-Path $dir 'run\server.pid') -Value $p.Id -Encoding ASCII

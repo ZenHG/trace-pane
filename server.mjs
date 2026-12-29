@@ -16,7 +16,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import v8 from 'node:v8';
-import { execFile, exec } from 'node:child_process';
+import { execFile, exec, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +26,21 @@ const VERSION = '0.1';
 // ---------------------------------------------------------------- config
 let fileConfig = {};
 try { fileConfig = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); } catch {}
+// Local, git-ignored override written by the dashboard's repository setup (never shipped in the ZIP).
+const LOCAL_CONFIG_PATH = path.join(__dirname, 'config.local.json');
+let localConfig = {};
+try {
+  const parsedLocal = JSON.parse(fs.readFileSync(LOCAL_CONFIG_PATH, 'utf8'));
+  if (parsedLocal && typeof parsedLocal === 'object' && !Array.isArray(parsedLocal)) localConfig = parsedLocal;
+} catch {}
+function cleanRepoInput(v) {
+  let s = typeof v === 'string' ? v.trim() : '';
+  if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))) s = s.slice(1, -1).trim();
+  return s;
+}
+const ENV_REPO = cleanRepoInput(process.env.TRACE_PANE_REPO);
+const CONFIG_REPO = cleanRepoInput(fileConfig.repo);
+let LOCAL_REPO = cleanRepoInput(localConfig.repo);
 const BASE_PORT = Number(process.env.TRACE_PANE_PORT || fileConfig.port || 47831);
 // Default is fail-fast on the configured port. Optional bounded auto-increment
 // (config.portAutoIncrement or TRACE_PANE_PORT_AUTO=1) tries the next
@@ -38,9 +53,6 @@ const PORT_SCAN_MAX = Math.max(0, Math.min(
   Number.isFinite(Number(fileConfig.portAutoIncrementMax)) ? Math.floor(Number(fileConfig.portAutoIncrementMax)) : 20,
   100, Math.max(0, 65535 - BASE_PORT)));
 let PORT = BASE_PORT;
-// Repository monitoring is strictly opt-in: env or config.json only. When empty, the project/git
-// collectors are skipped and no local repository path is ever probed, logged or exposed.
-const REPO = String(process.env.TRACE_PANE_REPO || (typeof fileConfig.repo === 'string' ? fileConfig.repo : '') || '').trim();
 const HISTORY_POINTS = Number(fileConfig.historyPoints || 60);
 const STATE_DIR = path.join(__dirname, 'state');
 const STATE_PATH = path.join(STATE_DIR, 'session-metrics.json');
@@ -82,6 +94,51 @@ const PS_EXE = process.env.POWERSHELL_EXE || firstExisting([
   path.join(SYS_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
   path.join(SYS_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'pwsh.exe'),
 ], 'powershell.exe');
+
+// ---------------------------------------------------------------- monitored repository
+// Precedence: TRACE_PANE_REPO env > config.json repo > config.local.json repo (saved from the dashboard)
+// > zero-config auto-detect of the Git work tree containing this server (clone) or the directory it was
+// launched from. No other directory is ever probed; the absolute path stays in-process and is never
+// returned by any API (only the repository folder name is exposed). Empty means "not configured" and
+// the project/git collectors are skipped.
+function detectRepoRoot(dir) {
+  if (!dir) return '';
+  try {
+    const out = execFileSync(GIT_EXE, ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      timeout: 1500, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!out) return '';
+    const abs = path.resolve(out);
+    if (!fs.existsSync(abs)) return '';
+    try { return fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs); } catch { return abs; }
+  } catch { return ''; }
+}
+function detectInstalledRepo() {
+  const seen = new Set();
+  const cands = [__dirname, process.env.TRACE_PANE_CWD, process.cwd()];
+  for (const dir of cands) {
+    if (!dir) continue;
+    const key = path.resolve(String(dir)).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const root = detectRepoRoot(dir);
+    if (root) return root;
+  }
+  return '';
+}
+function resolveRepoSetting() {
+  if (ENV_REPO) return { path: ENV_REPO, source: 'env' };
+  if (CONFIG_REPO) return { path: CONFIG_REPO, source: 'config' };
+  if (LOCAL_REPO) return { path: LOCAL_REPO, source: 'local' };
+  const autoRoot = detectInstalledRepo();
+  if (autoRoot) return { path: autoRoot, source: 'auto' };
+  return { path: '', source: 'none' };
+}
+const initialRepo = resolveRepoSetting();
+let REPO = initialRepo.path;
+let REPO_SOURCE = initialRepo.source;
+let REPO_LABEL = REPO ? (path.basename(REPO.replace(/[\\/]+$/, '')) || 'repo') : null;
+const REPO_SETUP_HINT = '未配置监测仓库（可在下方填写本机 Git 仓库路径，或设置环境变量 TRACE_PANE_REPO / config.json 的 repo）';
 
 // ---------------------------------------------------------------- helpers
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -207,34 +264,39 @@ async function sampleGpu() {
 
 // ---------------------------------------------------------------- git
 // 监测仓库只以目录名对外展示；绝对路径仅在本机进程内用于执行 git，不进入任何 API 响应
-const REPO_LABEL = REPO ? (path.basename(REPO.replace(/[\\/]+$/, '')) || 'repo') : null;
-const gitState = {
-  ok: false, configured: !!REPO, repo: REPO_LABEL, branch: null, upstream: '', detached: false, ahead: 0, behind: 0,
-  changes: [], changeTotal: 0, counts: null, commit: null, operation: null, dist: null,
-  updatedAt: 0, error: '尚未采集',
-};
+function gitBaseState(extra) {
+  return {
+    ok: false, configured: !!REPO, repo: REPO_LABEL, source: REPO_SOURCE, branch: null, upstream: '', detached: false, ahead: 0, behind: 0,
+    changes: [], changeTotal: 0, counts: null, commit: null, operation: null, dist: null,
+    updatedAt: 0, error: REPO ? '尚未采集' : REPO_SETUP_HINT, ...(extra || {}),
+  };
+}
+let gitState = gitBaseState();
 let gitBusy = false;
 let gitDir = null;
 let lastGitKey = null;
+let gitEpoch = 0;
 async function sampleGit() {
   if (gitBusy) return;
-  if (!REPO) {
-    gitState.ok = false; gitState.configured = false; gitState.repo = null;
-    gitState.error = '未配置监测仓库（可用环境变量 TRACE_PANE_REPO 或 config.json 的 repo 指定）';
-    gitState.updatedAt = Date.now();
+  const epoch = gitEpoch;
+  const repo = REPO, repoLabel = REPO_LABEL, source = REPO_SOURCE;
+  if (!repo) {
+    if (epoch === gitEpoch) {
+      gitState = gitBaseState({ configured: false, repo: null, source: REPO_SOURCE, updatedAt: Date.now(), error: REPO_SETUP_HINT });
+    }
     return;
   }
   gitBusy = true;
   try {
     if (!gitDir) {
-      const gd = await run(GIT_EXE, ['-C', REPO, 'rev-parse', '--absolute-git-dir'], 2500);
+      const gd = await run(GIT_EXE, ['-C', repo, 'rev-parse', '--absolute-git-dir'], 2500);
+      if (epoch !== gitEpoch) return;
       if (gd.code === 0) gitDir = gd.stdout.trim();
     }
-    const st = await run(GIT_EXE, ['-C', REPO, 'status', '--porcelain=v1', '-b', '--untracked-files=normal'], 5000);
+    const st = await run(GIT_EXE, ['-C', repo, 'status', '--porcelain=v1', '-b', '--untracked-files=normal'], 5000);
+    if (epoch !== gitEpoch) return;
     if (st.code !== 0) {
-      gitState.ok = false;
-      gitState.error = redactCommand((st.stderr || st.error || 'git status 失败').trim()).slice(0, 240);
-      gitState.updatedAt = Date.now();
+      gitState = gitBaseState({ repo: repoLabel, source, updatedAt: Date.now(), error: redactCommand((st.stderr || st.error || 'git status 失败').trim()).slice(0, 240) });
       return;
     }
     const lines = st.stdout.split(/\r?\n/).filter(Boolean);
@@ -267,7 +329,8 @@ async function sampleGit() {
       else counts.other++;
     }
     let commit = null;
-    const lg = await run(GIT_EXE, ['-C', REPO, 'log', '-1', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s'], 3000);
+    const lg = await run(GIT_EXE, ['-C', repo, 'log', '-1', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s'], 3000);
+    if (epoch !== gitEpoch) return;
     if (lg.code === 0 && lg.stdout.trim()) {
       const p = lg.stdout.trim().split('\x1f');
       commit = { hash: p[0], short: p[1], author: p[2], date: p[3], subject: p[4] || '' };
@@ -282,15 +345,16 @@ async function sampleGit() {
     }
     let dist = null;
     try {
-      const di = fs.statSync(path.join(REPO, 'dist', 'index.html'));
+      const di = fs.statSync(path.join(repo, 'dist', 'index.html'));
       dist = { path: 'dist/index.html', mtime: di.mtimeMs, size: di.size };
     } catch {}
-    gitState.ok = true; gitState.error = null;
-    gitState.branch = branch; gitState.upstream = upstream; gitState.detached = detached;
-    gitState.ahead = ahead; gitState.behind = behind;
-    gitState.changes = changes.slice(0, 24); gitState.changeTotal = changes.length;
-    gitState.counts = counts; gitState.commit = commit; gitState.operation = operation; gitState.dist = dist;
-    gitState.updatedAt = Date.now();
+    if (epoch !== gitEpoch) return;
+    gitState = gitBaseState({
+      ok: true, repo: repoLabel, source, error: null,
+      branch, upstream, detached, ahead, behind,
+      changes: changes.slice(0, 24), changeTotal: changes.length, counts, commit, operation, dist,
+      updatedAt: Date.now(),
+    });
 
     const key = `${branch}|${commit?.short || ''}|${changes.length}`;
     if (lastGitKey && lastGitKey !== key) {
@@ -303,6 +367,50 @@ async function sampleGit() {
     }
     lastGitKey = key;
   } finally { gitBusy = false; }
+}
+function repoEditLock() {
+  if (ENV_REPO) return '监测仓库由环境变量 TRACE_PANE_REPO 指定；请修改该环境变量后重启服务';
+  if (CONFIG_REPO) return '监测仓库由 config.json 的 repo 指定；请修改该文件后重启服务';
+  return '';
+}
+async function resolveGitRepoDir(input) {
+  const raw = cleanRepoInput(input);
+  if (!raw) return { ok: false, status: 400, error: '请输入 Git 仓库的文件夹路径' };
+  if (raw.length > 512 || raw.includes('\0')) return { ok: false, status: 400, error: '仓库路径无效' };
+  let abs = path.resolve(raw);
+  try { if (!fs.statSync(abs).isDirectory()) throw new Error('not dir'); } catch { return { ok: false, status: 400, error: '目录不存在或不是文件夹，请检查路径后重试' }; }
+  try { abs = fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs); } catch {}
+  const top = await run(GIT_EXE, ['-C', abs, 'rev-parse', '--show-toplevel'], 2500);
+  if (top.code !== 0 || !top.stdout.trim()) return { ok: false, status: 400, error: '该目录不在 Git 仓库内（未找到 .git），请填写仓库根目录或其中任意子目录' };
+  try {
+    const topAbs = path.resolve(top.stdout.trim());
+    if (!fs.statSync(topAbs).isDirectory()) throw new Error('not dir');
+    return { ok: true, path: (fs.realpathSync.native ? fs.realpathSync.native(topAbs) : topAbs) };
+  } catch { return { ok: false, status: 400, error: '无法解析该 Git 仓库的根目录' }; }
+}
+function persistLocalRepo(repoPath) {
+  const next = { ...localConfig, repo: repoPath };
+  const text = JSON.stringify(next, null, 2) + '\n';
+  const tmpPath = `${LOCAL_CONFIG_PATH}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, text, 'utf8');
+    try { fs.renameSync(tmpPath, LOCAL_CONFIG_PATH); }
+    catch { fs.writeFileSync(LOCAL_CONFIG_PATH, text, 'utf8'); try { fs.unlinkSync(tmpPath); } catch {} }
+  } catch (e) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw e;
+  }
+  localConfig = next;
+  LOCAL_REPO = repoPath;
+}
+function applyRepoChange(repoPath, source) {
+  REPO = repoPath;
+  REPO_SOURCE = source;
+  REPO_LABEL = repoPath ? (path.basename(repoPath.replace(/[\\/]+$/, '')) || 'repo') : null;
+  gitDir = null;
+  lastGitKey = null;
+  gitEpoch += 1;
+  gitState = gitBaseState({ configured: !!repoPath, repo: REPO_LABEL, source: REPO_SOURCE, updatedAt: 0, error: repoPath ? '尚未采集' : REPO_SETUP_HINT });
 }
 
 // ---------------------------------------------------------------- processes
@@ -2807,7 +2915,7 @@ async function buildHandoff(st = currentDefaultState()) {
   const lines = [];
   lines.push(`# 进度摘要 · ${when}`);
   lines.push('');
-  lines.push(`- 项目：${REPO ? '已配置监测仓库（路径不输出）' : '未配置（可用 TRACE_PANE_REPO 或 config.json 的 repo 指定）'}`);
+  lines.push(`- 项目：${REPO ? `已配置监测仓库（${REPO_SOURCE === 'auto' ? '自动识别' : '已配置'}，路径不输出）` : '未配置（可在看板「工程与构建」填写仓库路径，或设置 TRACE_PANE_REPO / config.json 的 repo）'}`);
   if (!REPO) {
     lines.push('- Git：未配置监测仓库，未采集');
   } else if (gitState.ok) {
@@ -3466,6 +3574,28 @@ const server = http.createServer(async (req, res) => {
       persistCacheWatchConfig();
       addEvent('cache', `热缓存守卫配置更新 · 自动保温 ${cacheWatchCfg.autoKeepWarm ? '开启' : '关闭'}`);
       sendJson(res, 200, { ok: true, cacheWatch: buildCacheWatchSnapshot() });
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/repo') {
+      const payload = await readJsonObjectBody(req);
+      const lock = repoEditLock();
+      if (lock) { sendJson(res, 409, { ok: false, error: lock }); return; }
+      const resolved = await resolveGitRepoDir(payload.repo);
+      if (!resolved.ok) { sendJson(res, resolved.status, { ok: false, error: resolved.error }); return; }
+      // Let an in-flight probe for the previous repository finish before swapping, then re-sample synchronously.
+      const waitStart = Date.now();
+      while (gitBusy && Date.now() - waitStart < 6000) await new Promise((r) => setTimeout(r, 50));
+      try { persistLocalRepo(resolved.path); } catch {
+        sendJson(res, 500, { ok: false, error: '写入本地配置失败（config.local.json），请检查技能目录写权限' });
+        return;
+      }
+      applyRepoChange(resolved.path, 'local');
+      await sampleGit();
+      addEvent('git', `已切换监测仓库 · ${REPO_LABEL || 'repo'}`);
+      sendJson(res, 200, {
+        ok: true, git: gitState,
+        processes: { items: procState.items, updatedAt: procState.updatedAt, error: procState.error },
+      });
       return;
     }
     if (req.method === 'POST' && u.pathname === '/api/push') {

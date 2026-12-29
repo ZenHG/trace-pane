@@ -14,13 +14,13 @@
 | `server.mjs` | 零依赖 Node 本地服务（仅监听 `127.0.0.1` 回环，默认端口 47831，可选有界自动顺延）：HTTP API、采集与状态持久化 |
 | `index.html` | 单页看板前端（四栏开合、双轨上下文、热缓存、设置） |
 | `models.json` | 模型目录内置基线（仅在 live 解析从未成功时兜底） |
-| `config.json` | 默认配置（默认端口 47831、`portAutoIncrement: false`、`repo: ""`、`autoKeepWarm: false` 等） |
-| `launch.ps1` | Windows 启动脚本（探测 Node 18+、合并 PATH、启动服务或识别已运行实例、健康检查并输出实际 URL） |
+| `config.json` | 默认配置（默认端口 47831、`portAutoIncrement: false`、`repo: ""`、`autoKeepWarm: false` 等）；在面板保存监测仓库时写入被忽略的 `config.local.json`，不修改本文件 |
+| `launch.ps1` | Windows 启动脚本（探测 Node 18+、合并 PATH、启动服务或识别已运行实例、传入 `TRACE_PANE_CWD` 供零配置识别启动目录所在 Git 仓库、健康检查并输出实际 URL） |
 | `stop.ps1` | 停止服务并清理 `run\server.pid`、`run\server.port` |
 | `install-autostart.ps1` | 可选的当前用户启动文件夹快捷方式（登录后静默自启） |
 | `uninstall-autostart.ps1` | 撤销上面的自启快捷方式 |
 | `report.mjs` | 推送构建/测试进度到看板「工程与构建」栏（零依赖，内置写入门禁头） |
-| `selftest.mjs` | 环境自检（Windows 本机 + 豆包桌面端数据 + 无头 Chromium/Edge；只读生产服务 + 临时隔离实例） |
+| `selftest.mjs` | 环境自检（Windows 本机 + 豆包桌面端数据 + 无头 Chromium/Edge；只读生产服务 + 临时隔离实例；含面板保存监测仓库与零配置自动识别断言） |
 | `README.md` | 使用说明（安装、手动运行、使用、安全与隐私、已知边界、环境变量、非官方声明） |
 | `CHANGELOG.md` | 版本记录 |
 | `LICENSE` | MIT 许可证（中性集体署名 `trace-pane contributors`） |

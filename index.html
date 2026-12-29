@@ -164,6 +164,17 @@ button{font:inherit}
 
 /* project */
 .git-hero{margin-bottom:10px}
+.repo-setup{margin-top:10px;padding:11px 12px;border:1px dashed rgba(125,150,190,.26);border-radius:12px;background:rgba(4,9,20,.28)}
+.repo-setup-title{font-size:13px;font-weight:600;color:#e2ecfb}
+.repo-setup-desc{font-size:12px;color:var(--muted);line-height:1.65;margin-top:3px}
+.repo-setup-row{display:flex;gap:8px;margin-top:9px}
+.repo-setup-row input{flex:1;min-width:0;background:rgba(4,9,20,.55);border:1px solid var(--line);border-radius:9px;color:#dbe7fa;padding:7px 10px;font:12px var(--mono);outline:none}
+.repo-setup-row input:focus{border-color:rgba(103,232,249,.4)}
+.repo-setup-note{font-size:11px;color:var(--muted);line-height:1.6;margin-top:8px}
+.repo-setup-note code{font-family:var(--mono);color:#cbd5e1}
+.repo-error{font-size:12px;color:#fecdd3;margin-bottom:5px;line-height:1.55}
+.repo-change{margin-top:12px;border-top:1px dashed rgba(125,150,190,.12);padding-top:9px}
+.repo-change>summary{cursor:pointer;font-size:12px;color:#cfe0f7;user-select:none;outline:none}
 .commit-subject{font-size:15px;font-weight:620;line-height:1.45;word-break:break-word}
 .commit-meta{font-size:11.5px;color:var(--muted);margin-top:3px;font-family:var(--mono)}
 .pill-row{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 4px}
@@ -660,7 +671,7 @@ function summaryHtml(c, snap) {
     }
     if (c.id === 'project') {
       if (!gi) return pill('按需读取 · 展开才采集', 'muted');
-      if (!gi.ok) return pill('Git 不可用', 'muted');
+      if (!gi.ok) return gi.configured ? pill('Git 读取失败', 'warn') : pill('Git 未配置', 'muted');
       var br = (gi.branch || '—') + (gi.ahead ? ' ↑' + gi.ahead : '') + (gi.behind ? ' ↓' + gi.behind : '');
       return pill(br) + pill(gi.changeTotal ? gi.changeTotal + ' 处改动' : '工作区干净', gi.changeTotal ? 'warn' : 'good') + pill(tasks.length + ' 任务');
     }
@@ -1326,12 +1337,32 @@ function pkgChips(packages, free) {
     '</section>';
   }
 
+    function repoSourceLabel(src) {
+      return ({ env: '环境变量', config: 'config.json', local: '面板设置', auto: '自动识别' })[src] || '';
+    }
+    function repoSetupBlock(opts) {
+      opts = opts || {};
+      return '<div class="repo-setup">' +
+        (opts.error ? '<div class="repo-error">' + esc(opts.error) + '</div>' : '') +
+        (opts.title ? '<div class="repo-setup-title">' + esc(opts.title) + '</div>' : '') +
+        (opts.desc ? '<div class="repo-setup-desc">' + esc(opts.desc) + '</div>' : '') +
+        '<div class="repo-setup-row"><input type="text" data-repo-input spellcheck="false" autocomplete="off" placeholder="输入本机 Git 仓库文件夹路径，例如 D:\\Work\\my-project" aria-label="Git 仓库路径">' +
+        '<button class="ghost-btn small" type="button" data-action="repo-save">开始监测</button></div>' +
+        '<div class="repo-setup-note">路径只保存在本机 <code>config.local.json</code>（已被 .gitignore 忽略），接口只显示仓库目录名；也可设置环境变量 <code>TRACE_PANE_REPO</code> 指定。</div>' +
+      '</div>';
+    }
     function projectBody(snap) {
     if (!snap.git) return '<div class="empty">展开后按需采集 Git 与构建 / 测试进程…</div>';
     var gi = snap.git || {}, tasks = snap.tasks || [], procs = (snap.processes && snap.processes.items) || [];
-    var gitInner;
+    var gitInner, sourceTxt = repoSourceLabel(gi.source), editableRepo = gi.source !== 'env' && gi.source !== 'config';
     if (!gi.ok) {
-      gitInner = '<div class="empty">Git 暂不可用：' + esc(gi.error || '未采集') + '</div>';
+      if (!gi.configured) {
+        gitInner = repoSetupBlock({ title: '未配置监测仓库', desc: '还没有选择要监测的 Git 仓库。本工具默认不扫描任何目录；填写路径并保存后，才会在本机以只读方式查询该仓库的 Git 状态。' });
+      } else {
+        gitInner = '<div class="empty">Git 读取失败：' + esc(gi.error || '未采集') + '</div>' +
+          (editableRepo ? repoSetupBlock({ title: '更换监测仓库', desc: '当前仓库无法读取，可填写另一个本机 Git 仓库的文件夹路径（根目录或任意子目录）。' })
+            : '<div class="note">' + esc(gi.source === 'env' ? '监测仓库由环境变量 TRACE_PANE_REPO 指定，请修改该环境变量后重启服务。' : '监测仓库由 config.json 的 repo 指定，请修改该文件后重启服务。') + '</div>');
+      }
     } else {
       var changes = (gi.changes || []).slice(0, 8).map(function (c) {
         return '<div class="change-item"><code>' + esc(String(c.code || '').trim() || '?') + '</code><span>' + esc(c.path) + '</span></div>';
@@ -1346,10 +1377,11 @@ function pkgChips(packages, free) {
         (gi.operation ? '<span class="badge rose">' + esc(gi.operation) + ' 进行中</span>' : '') + '</div>' +
         (changes ? '<div class="change-list">' + changes + '</div>' : '') +
         '<div class="rows">' +
-          '<div class="row"><span>仓库</span><b>' + esc(gi.repo || '') + '</b></div>' +
+          '<div class="row"><span>仓库</span><b>' + esc(gi.repo || '') + (sourceTxt ? ' · ' + esc(sourceTxt) : '') + '</b></div>' +
           (gi.dist ? '<div class="row"><span>最近构建产物</span><b>' + esc(gi.dist.path) + ' · ' + rel(gi.dist.mtime) + ' · ' + fmtBytes(gi.dist.size) + '</b></div>' : '') +
           '<div class="row"><span>更新于</span><b>' + clock(gi.updatedAt) + '</b></div>' +
-        '</div>';
+        '</div>' +
+        (editableRepo ? '<details class="repo-change" data-keep="repo-change"><summary>更换监测仓库</summary>' + repoSetupBlock({ desc: '填写另一个本机 Git 仓库的文件夹路径；保存后立即切换并记住。' }) + '</details>' : '');
     }
     var taskInner = tasks.length ? tasks.map(function (t) {
       var statusCls = t.status === 'error' ? 'rose' : (t.status === 'done' ? 'good' : 'cyan');
@@ -1370,7 +1402,9 @@ function pkgChips(packages, free) {
       return '<div class="feed-item"><span class="feed-time">' + clock(e.t) + '</span><span class="feed-dot ' + dot + '"></span><span>' + esc(e.text) + '</span></div>';
     }).join('') : '<div class="empty small">暂无动态</div>';
     return '<div class="grid2">' +
-      '<section class="card"><div class="card-head"><span class="card-title">Git 状态</span><span class="badge ' + (gi.ok ? 'good' : 'rose') + '">' + (gi.ok ? '已同步' : '不可用') + '</span></div>' + gitInner + '</section>' +
+      '<section class="card"><div class="card-head"><span class="card-title">Git 状态</span>' +
+        (gi.ok ? '<span class="badge good">已同步</span>' : (gi.configured ? '<span class="badge warn">读取失败</span>' : '<span class="badge muted">未配置</span>')) +
+        '</div>' + gitInner + '</section>' +
       '<section class="card"><div class="card-head"><span class="card-title">构建与任务</span><span class="badge">' + tasks.length + ' 个推送 · ' + (procPending ? '采集中…' : procs.length + ' 个进程') + '</span></div>' +
       '<div class="task-list">' + taskInner + '</div><div class="subhead">活动进程 <span>' + procs.length + '</span></div><div class="proc-list">' + procInner + '</div></section>' +
       '</div>' +
@@ -1690,11 +1724,36 @@ function doubaoBodyParts(snap) {
     }
   }
 
+  async function saveRepo(inp, btn) {
+    var val = (inp && inp.value || '').trim();
+    if (!val) { toast('请输入 Git 仓库的文件夹路径', true); return; }
+    if (btn) btn.disabled = true;
+    try {
+      var r = await fetch('/api/repo', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Pane': '1' }, body: JSON.stringify({ repo: val }) });
+      var j = await r.json().catch(function () { return {}; });
+      if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+      if (state.snap && j.git) state.snap.git = j.git;
+      if (state.snap && j.processes) state.snap.processes = j.processes;
+      try { if (inp) inp.blur(); } catch (e) {}
+      toast('已开始监测仓库：' + ((j.git && j.git.repo) || '') + '（本机只读）');
+      render();
+      tick();
+    } catch (err) {
+      toast('保存监测仓库失败：' + err.message, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function bindEvents() {
     $('#categories').addEventListener('click', function (e) {
       var btn = e.target.closest('[data-cat-toggle]');
       if (btn) { toggleCat(btn.getAttribute('data-cat-toggle')); return; }
       var act = e.target.closest('[data-action]');
+      if (act && act.getAttribute('data-action') === 'repo-save') {
+        var box = act.closest('.repo-setup');
+        var inp = box && box.querySelector('[data-repo-input]'); if (!inp) return;
+        saveRepo(inp, act); return;
+      }
       if (act && act.getAttribute('data-action') === 'handoff') { doHandoff(); return; }
       if (act && act.getAttribute('data-action') === 'catalog-refresh') { refreshCatalog(); return; }
       if (act && (act.getAttribute('data-action') === 'cache-ttl-preset' || act.getAttribute('data-action') === 'cache-ttl-save')) {
@@ -1717,6 +1776,13 @@ function doubaoBodyParts(snap) {
           .then(function (j) { if (state.snap && j.cacheWatch) state.snap.cacheWatch = j.cacheWatch; toast(j.cacheWatch && j.cacheWatch.command ? '保温命令已保存' : '已清空保温命令（仅告警）'); render(); })
           .catch(function (err) { toast('保存保温命令失败：' + err.message, true); act.disabled = false; });
       }
+    });
+    $('#categories').addEventListener('keydown', function (e) {
+      var inp = e.target && e.target.closest ? e.target.closest('[data-repo-input]') : null;
+      if (!inp || e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      var box = inp.closest('.repo-setup');
+      saveRepo(inp, box && box.querySelector('[data-action="repo-save"]'));
     });
     $('#categories').addEventListener('change', async function (e) {
       var input = e.target.closest('input[data-action="cache-auto"]');

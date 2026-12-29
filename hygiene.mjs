@@ -141,7 +141,7 @@ check('config.json defaults ship with empty repo', !!cfg && cfg.repo === '');
 
 // 7. Ignore and line-ending rules
 const gitignore = read('.gitignore');
-const ignoreNeeds = ['state/', 'logs/', 'run/', 'dist/', 'dev-local/', 'screenshots/', 'node_modules/', '.env', '*.zip', '*.log'];
+const ignoreNeeds = ['state/', 'logs/', 'run/', 'dist/', 'dev-local/', 'screenshots/', 'node_modules/', '.env', 'config.local.json', '*.zip', '*.log'];
 check('.gitignore covers runtime state, local dev docs, build output, logs, dependencies, secrets, and archives',
   ignoreNeeds.every((p) => gitignore.split(/\r?\n/).some((line) => line.trim() === p)));
 const gitattributes = fs.existsSync(path.join(ROOT, '.gitattributes')) ? read('.gitattributes') : '';
