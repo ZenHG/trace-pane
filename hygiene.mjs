@@ -147,11 +147,27 @@ check('.gitignore covers runtime state, local dev docs, build output, logs, depe
 const gitattributes = fs.existsSync(path.join(ROOT, '.gitattributes')) ? read('.gitattributes') : '';
 check('.gitattributes normalizes text files to LF', /^\*\s+text=auto\s+eol=lf\s*$/m.test(gitattributes));
 
-// 8. CHANGELOG and RELEASE_MANIFEST consistency
+// 8. CHANGELOG and RELEASE_MANIFEST consistency + version sync (package.json is the release version source)
 const changelog = exists('CHANGELOG.md') ? read('CHANGELOG.md') : '';
 const manifest = exists('RELEASE_MANIFEST.md') ? read('RELEASE_MANIFEST.md') : '';
-check('CHANGELOG.md records V0.1 without introducing another public version',
-  changelog.includes('V0.1') && !/\bV0\.[2-9]\b/.test(changelog));
+const pkgVersion = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+const displayVersion = `V${pkgVersion}`;
+const zipName = `trace-pane-skill-${displayVersion}.zip`;
+const serverText = exists('server.mjs') ? read('server.mjs') : '';
+const indexText = exists('index.html') ? read('index.html') : '';
+const packText = exists('pack.mjs') ? read('pack.mjs') : '';
+check('Version is synchronized across package.json / server.mjs / index.html / pack.mjs / SKILL.md / README / CHANGELOG / RELEASE_MANIFEST / SECURITY',
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(pkgVersion) &&
+  serverText.includes(`const VERSION = '${pkgVersion}';`) &&
+  indexText.includes(`id="verTag">${displayVersion}</span>`) &&
+  packText.includes("'V' + pkg.version") &&
+  skillText.includes(`Trace Pane · ${displayVersion}`) &&
+  readmeZh.includes(`（${displayVersion}）`) && readmeZh.includes(zipName) &&
+  readmeEn.includes(`(${displayVersion})`) && readmeEn.includes(zipName) &&
+  changelog.includes(`## ${displayVersion}`) &&
+  manifest.includes(zipName) &&
+  securityText.includes(displayVersion),
+  `package=${pkgVersion} · display=${displayVersion} · ${zipName}`);
 check('RELEASE_MANIFEST.md keeps the 17-file flat skill package and lists governance files',
   manifest.includes('17 个交付文件') && manifest.includes('assets/icon.png') && manifest.includes('README.en.md') && manifest.includes('SECURITY.md') && manifest.includes('hygiene.mjs') &&
   manifest.includes('pack.mjs') && manifest.includes('pull_request_template.md') && manifest.includes('bug_report.yml'));
@@ -170,7 +186,7 @@ check('Issue/PR templates exist and capture privacy, test, version, and estimate
   /name:\s*Feature request/.test(featTpl) && /zero runtime npm dependencies/i.test(featTpl) &&
   /blank_issues_enabled:\s*true/.test(issueCfg) && !/https?:\/\//.test(issueCfg) &&
   /npm run check/.test(prTpl) && /npm run hygiene/.test(prTpl) && /selftest\.mjs/.test(prTpl) &&
-  /V0\.1/.test(prTpl) && /estimate|估算/i.test(prTpl) && /17 flat files/.test(prTpl));
+  /version/i.test(prTpl) && /estimate|估算/i.test(prTpl) && /17 flat files/.test(prTpl));
 const noticesText = exists('THIRD_PARTY_NOTICES.md') ? read('THIRD_PARTY_NOTICES.md') : '';
 check('LICENSE uses neutral attribution with third-party rights notice',
   /^Copyright \(c\) \d{4} trace-pane contributors$/m.test(licenseText) &&

@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_STARTED_AT = Date.now();
-const VERSION = '0.1';
+const VERSION = '0.1.1'; // keep in sync with package.json — verified by hygiene.mjs and pack.mjs
 
 // ---------------------------------------------------------------- config
 let fileConfig = {};

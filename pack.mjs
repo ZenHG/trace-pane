@@ -4,8 +4,9 @@
  * Zero dependencies; run with `node pack.mjs` or `npm run pack`.
  *
  * Outputs (both git-ignored):
- *   dist/trace-pane/                     flat skill folder (SKILL.md at its root)
- *   dist/trace-pane-skill-V0.1.zip       same files at the ZIP root, ready for upload
+ *   dist/trace-pane/                         flat skill folder (SKILL.md at its root)
+ *   dist/trace-pane-skill-V<ver>.zip         same files at the ZIP root, ready for upload
+ * Version comes from package.json; server.mjs / UI / docs must match (hygiene.mjs verifies).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,8 +14,18 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = 'V0.1';
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+if (!pkg || typeof pkg.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(pkg.version)) {
+  console.error('[pack] package.json has no valid semver version');
+  process.exit(1);
+}
+const VERSION = 'V' + pkg.version;
 const ZIP_NAME = `trace-pane-skill-${VERSION}.zip`;
+const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8');
+if (!serverSource.includes(`const VERSION = '${pkg.version}';`)) {
+  console.error(`[pack] server.mjs VERSION does not match package.json ${pkg.version}`);
+  process.exit(1);
+}
 
 // The 17 delivered skill files, in package order. Keep in sync with RELEASE_MANIFEST.md.
 const SKILL_FILES = [
@@ -130,6 +141,10 @@ const pkgDir = path.join(distDir, 'trace-pane');
 const zipPath = path.join(distDir, ZIP_NAME);
 fs.rmSync(pkgDir, { recursive: true, force: true });
 fs.mkdirSync(pkgDir, { recursive: true });
+// Remove archives from older versions so dist/ only carries the current package.
+for (const name of fs.readdirSync(distDir)) {
+  if (/^trace-pane-skill-.*\.zip$/i.test(name) && name !== ZIP_NAME) fs.rmSync(path.join(distDir, name), { force: true });
+}
 for (const rel of SKILL_FILES) {
   const dest = path.join(pkgDir, rel);
   fs.mkdirSync(path.dirname(dest), { recursive: true });

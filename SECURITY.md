@@ -2,7 +2,7 @@
 
 ## Supported versions / 支持版本
 
-`V0.1` and the `main` branch. / 当前支持 `V0.1` 与 `main` 分支。
+`V0.1.1` (current latest release) and the `main` branch. / 当前支持 `V0.1.1`（最新发布）与 `main` 分支。
 
 ## Reporting a vulnerability / 漏洞报告
 

@@ -2,7 +2,7 @@
 
 本文件说明公开仓库与发布包各包含什么。**技能发布 ZIP 固定包含下表 17 个交付文件**，全部位于 ZIP 根目录（图标在 `assets/icon.png`），根目录直接有 `SKILL.md`；仓库另含一组治理文件，随 Git 仓库分发但不进入技能 ZIP。运行期 `state/`、`logs/`、`run/`、`dist/`、`dev-local/` 与私有覆盖配置不进入 Git 仓库或发布 ZIP。
 
-- 打包命令：`npm run pack`（`pack.mjs`，零依赖）→ `dist/trace-pane/`（可直接上传的文件夹）与 `dist/trace-pane-skill-V0.1.zip`（可直接上传的 ZIP）。
+- 打包命令：`npm run pack`（`pack.mjs`，零依赖）→ `dist/trace-pane/`（可直接上传的文件夹）与 `dist/trace-pane-skill-V0.1.1.zip`（可直接上传的 ZIP；版本号取自 `package.json`，并与 `server.mjs` 的 `VERSION` 校验一致）。
 - 仓库：[github.com/ZenHG/trace-pane](https://github.com/ZenHG/trace-pane) · 发布附件：[Releases](https://github.com/ZenHG/trace-pane/releases/latest) · 问题反馈：[Issues](https://github.com/ZenHG/trace-pane/issues)
 
 ## 技能发布包应包含（17 个交付文件）
@@ -36,15 +36,15 @@
 | `LICENSING.md` | MIT 许可范围、零第三方运行时依赖与商标边界 |
 | `THIRD_PARTY_NOTICES.md` | 第三方权利声明与署名/移除渠道 |
 | `CONTRIBUTING.md` | 贡献指南与提交前检查 |
-| `package.json` | 零依赖脚本入口（`check` / `hygiene` / `pack` / `hooks` / `start` / `test`）与 MIT 元数据；`dependencies` 为空 |
+| `package.json` | 零依赖脚本入口（`check` / `hygiene` / `pack` / `hooks` / `start` / `test`）与 MIT 元数据；`dependencies` 为空；`version`（当前 `0.1.1`）是发布版本号来源，`hygiene.mjs` 与 `pack.mjs` 校验其与运行版本、文档和 ZIP 文件名一致 |
 | `hygiene.mjs` | 离线开源卫生门禁：文件清单、双语文档、SKILL 元数据与图标、许可/安全/贡献文档、默认配置、忽略规则、干净 URL 约定、禁用词/隐私/长数字 ID/密钥扫描 |
-| `pack.mjs` | 零依赖打包脚本（`npm run pack`）：复制 17 个交付文件到 `dist/trace-pane/` 并写出根级 `dist/trace-pane-skill-V0.1.zip`，随后逐文件校验一致性 |
+| `pack.mjs` | 零依赖打包脚本（`npm run pack`）：读取 `package.json` 版本号、清理旧版 ZIP、复制 17 个交付文件到 `dist/trace-pane/` 并写出根级 `dist/trace-pane-skill-V0.1.1.zip`，随后逐文件校验一致性 |
 | `.gitattributes` | 统一文本换行（LF）并标记二进制文件 |
 | `.github/workflows/ci.yml` | GitHub Actions：在 Ubuntu 运行 `npm run check` 与 `npm run hygiene` |
 | `.github/ISSUE_TEMPLATE/bug_report.yml` | Bug 反馈模板（提醒脱敏与走私有渠道报告安全问题） |
 | `.github/ISSUE_TEMPLATE/feature_request.yml` | 功能建议模板 |
 | `.github/ISSUE_TEMPLATE/config.yml` | 允许空白 Issue，不预填外部链接 |
-| `.github/pull_request_template.md` | PR 检查清单（check/hygiene/selftest、双语文档同步、V0.1 版本约束、17 文件 ZIP、隐私与诚实口径） |
+| `.github/pull_request_template.md` | PR 检查清单（check/hygiene/selftest、双语文档同步、版本号同步、17 文件 ZIP、隐私与诚实口径） |
 | `.githooks/pre-commit` | 可选的本地 pre-commit 钩子（`npm run hooks` 启用） |
 
 ## 明确不进入发布包 / 仓库的内容
@@ -54,7 +54,7 @@
 - `dev-local/`：本机开发笔记、实测记录与发布决定（`.gitignore` 排除，`hygiene.mjs` 跳过）。
 - `.env*`、`*.pem`、`*.key`、`config.local.json`、`*.local`：私密配置与密钥。
 
-## 豆包技能包规格核对（V0.1）
+## 豆包技能包规格核对（V0.1.1）
 
 | 项目 | 本包 | 豆包规范 / 上限 |
 | --- | --- | --- |
@@ -64,7 +64,7 @@
 | `metadata.display_description` | 简体中文短简介 | 可选，≤300 字符 |
 | `metadata.icon` | `./assets/icon.png`，PNG 512×512，329,355 字节 | 可选，`./` 开头，包内 PNG/JPG，512×512，≤500KB |
 | 包结构 | ZIP 根目录直接含 `SKILL.md`，共 17 个条目 | ZIP ≤16MB、条目 ≤1024、单文件 ≤2MB、解压总量 ≤16MB |
-| 实际体积 | ZIP 约 0.5MB、解压约 0.9MB（均小于 1MB，字节数以 `npm run pack` 输出为准），最大单文件 `selftest.mjs` 约 161KB | 均远低于上限 |
+| 实际体积 | ZIP 约 0.50MB、解压约 0.92MB（均小于 1MB，字节数以 `npm run pack` 输出为准），最大单文件 `selftest.mjs` 约 176KB | 均远低于上限 |
 
 - 子目录 `assets/` 仅存放图标；其余交付文件平铺在根目录，符合“目录结构可按任务需要组织”。
 - 图标不影响上传与运行；不配置图标时豆包使用 `name` / `description` 作为展示信息。上架「豆包推荐」商店需要企业资质与平台审核，个人使用走「上传技能」即可。

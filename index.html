@@ -381,7 +381,7 @@ button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visi
     <div class="brand">
       <div class="logo">窗</div>
       <div>
-        <div class="brand-title">会话轨迹窗 <span class="ver" id="verTag">V0.1</span></div>
+        <div class="brand-title">会话轨迹窗 <span class="ver" id="verTag">V0.1.1</span></div>
         <div class="brand-sub" id="hostLine">正在连接本地监控服务…</div>
       </div>
     </div>
@@ -1555,7 +1555,7 @@ function doubaoBodyParts(snap) {
     var snap = state.snap; if (!snap) return;
     renderSessionBar(snap);
     var verEl = $('#verTag');
-    var verTxt = 'V' + String(snap.server.version || '0.1');
+    var verTxt = 'V' + String(snap.server.version || '0.1.1');
     if (verEl.textContent !== verTxt) verEl.textContent = verTxt;
     var hostEl = $('#hostLine');
     var hostTxt = snap.system

@@ -1,11 +1,11 @@
-# 会话轨迹窗 · Trace Pane（V0.1）
+# 会话轨迹窗 · Trace Pane（V0.1.1）
 
 简体中文 · [English](README.en.md)
 
 面向豆包桌面端的本地只读看板（独立第三方开源工具，非官方）：零 npm 依赖的 Node 本地服务 + 单文件 HTML 页面，仅监听 `127.0.0.1`，在豆包右侧工作区标签里查看当前会话的上下文估算、模型、思考强度、额度消耗、热缓存提示、模型目录与工程/硬件概况。
 
 - **仓库**：[github.com/ZenHG/trace-pane](https://github.com/ZenHG/trace-pane)（默认分支 `main`）
-- **下载**：[Releases · v0.1.0](https://github.com/ZenHG/trace-pane/releases/latest)（附件 `trace-pane-skill-V0.1.zip`）
+- **下载**：[Releases · v0.1.1](https://github.com/ZenHG/trace-pane/releases/latest)（附件 `trace-pane-skill-V0.1.1.zip`）
 - **问题反馈**：[Issues](https://github.com/ZenHG/trace-pane/issues) · **安全问题**：请走 [私有漏洞报告](https://github.com/ZenHG/trace-pane/security/advisories/new)，不要公开披露可利用细节
 
 > **非官方声明**：本项目为独立第三方开源工具，与字节跳动、豆包官方无关联，未获其授权、认可或赞助；“豆包”仅用于客观说明所兼容/读取的桌面端对象，不代表官方产品。产品名与仓库名保持中性，不使用豆包/Doubao 作为产品名、仓库名或 LOGO/图标，也不暗示官方关系。请勿将本项目称为“豆包官方监控”或“豆包监控”。
@@ -31,7 +31,7 @@
 
 ## 安装（推荐：上传为豆包技能）
 
-1. **下载技能包**：打开 [Releases](https://github.com/ZenHG/trace-pane/releases/latest)，下载 `trace-pane-skill-V0.1.zip`（也可以在仓库根目录运行 `npm run pack`，在 `dist\trace-pane\` 与 `dist\trace-pane-skill-V0.1.zip` 得到同样的包）。**不要只下载 `SKILL.md` 一个文件**——`launch.ps1`、`server.mjs`、`index.html` 等运行文件缺一不可。
+1. **下载技能包**：打开 [Releases](https://github.com/ZenHG/trace-pane/releases/latest)，下载 `trace-pane-skill-V0.1.1.zip`（也可以在仓库根目录运行 `npm run pack`，在 `dist\trace-pane\` 与 `dist\trace-pane-skill-V0.1.1.zip` 得到同样的包）。**不要只下载 `SKILL.md` 一个文件**——`launch.ps1`、`server.mjs`、`index.html` 等运行文件缺一不可。
 2. **上传到豆包**：打开豆包 → 左侧「插件·技能·伙伴」→「技能」→ 右上角「+ 添加」→「上传技能」→ 把 ZIP 拖进去（或直接选择解压后的 `trace-pane` 文件夹）。ZIP 根目录直接是 `SKILL.md`，符合豆包“压缩包或文件夹需包含 `SKILL.md`，且开头有 YAML 格式的技能名称和描述”的要求。
 3. **开始使用**：在任务输入框输入 `/` 或 `@`，搜索「会话轨迹窗」或 `trace-pane` 选中；也可以直接说“打开会话轨迹窗”。技能被调用后会定位或启动本地服务，并在右侧工作区标签打开看板；若提示缺少 Node.js，请先安装 [Node.js LTS](https://nodejs.org/) 再重试。
 
@@ -142,11 +142,11 @@ node report.mjs --clear
 ## 发布与开源卫生
 
 - **许可证**：[MIT](LICENSE)；版权主体为中性集体署名 `trace-pane contributors`。许可范围与商标边界见 [LICENSING.md](LICENSING.md)，第三方权利声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- **安全策略**：见 [SECURITY.md](SECURITY.md)（支持 V0.1 与 `main` 分支；漏洞走私有报告渠道，不要在公开 Issue 披露可直接利用的细节）。
+- **安全策略**：见 [SECURITY.md](SECURITY.md)（支持 V0.1.1 与 `main` 分支；漏洞走私有报告渠道，不要在公开 Issue 披露可直接利用的细节）。
 - **贡献指南**：见 [CONTRIBUTING.md](CONTRIBUTING.md)（零运行时依赖、只监听回环、不改变数据口径、文档同步与提交前检查）。
-- **版本记录**：见 [CHANGELOG.md](CHANGELOG.md)（当前公开版本 V0.1；正式发布后的更新再递增版本号）。
+- **版本记录**：见 [CHANGELOG.md](CHANGELOG.md)（当前公开版本 V0.1.1；版本号按「主.次.修订」正常递增，以 `package.json` 的 `version` 为准，发布时同步到运行版本、文档与打包文件名）。
 - **发布包清单**：见 [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md)。自包含技能 ZIP 固定包含 17 个交付文件（`SKILL.md`、`assets/icon.png`、源码、脚本、自动启动脚本、文档与许可证），`SKILL.md` 在 ZIP 根目录；`state/`、`logs/`、`run/`、`dist/`、截图、备份、私有配置与仓库治理文档不进入 ZIP。
-- **打包方式**：`npm run pack`（`pack.mjs`，零依赖）把 17 个交付文件复制到 `dist\trace-pane\` 并写出根级 `dist\trace-pane-skill-V0.1.zip`，随后逐文件校验一致性；产物被 `.gitignore` 忽略，正式附件随 [GitHub Release v0.1.0](https://github.com/ZenHG/trace-pane/releases) 提供。
+- **打包方式**：`npm run pack`（`pack.mjs`，零依赖）读取 `package.json` 的版本号（并与 `server.mjs` 校验一致），把 17 个交付文件复制到 `dist\trace-pane\` 并写出根级 `dist\trace-pane-skill-V0.1.1.zip`，随后逐文件校验一致性；产物被 `.gitignore` 忽略，正式附件随 [GitHub Release v0.1.1](https://github.com/ZenHG/trace-pane/releases/tag/v0.1.1) 提供（历史版本保留在 [Releases](https://github.com/ZenHG/trace-pane/releases)）。
 - **豆包技能规范对照**：按豆包开放平台技能开发规范，`name` 为 1–64 字符且全平台唯一（本技能 `trace-pane`），`description` 非空且 ≤300 字符（当前 127 字符）；`metadata.display_name`（≤128 字符）、`metadata.display_description`（≤300 字符）、`metadata.icon`（`./` 开头、包内 PNG/JPG、512×512、≤500KB；当前 `assets/icon.png` 为 512×512 PNG、329,355 字节）为可选展示字段，缺省时使用 `name` / `description`。整包 17 个条目，解压约 0.9MB、ZIP 约 0.5MB（均小于 1MB，具体字节数以 `npm run pack` 输出为准），低于豆包上传上限（ZIP ≤16MB、条目 ≤1024、单文件 ≤2MB、解压总量 ≤16MB）。
 - **商标与命名边界**：产品名与仓库名保持中性，不使用“豆包/Doubao”作为产品名、仓库名、LOGO 或图标；界面分类标题使用「当前会话 · 实时观测」，页脚显示非官方声明，“豆包”只出现在兼容对象与数据来源说明中。
 - **零依赖**：仅使用 Node 内置模块，无 npm 包、无第三方源码拷贝；`package.json` 的 `dependencies` 为空，无需 `npm install`。

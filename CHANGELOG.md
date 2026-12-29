@@ -1,6 +1,29 @@
 # Changelog / 版本记录
 
-本项目的公开版本号固定为 **V0.1**；正式发布后的更新再递增版本号。
+版本号按「主.次.修订」正常递增（不再固定为 V0.1）；`package.json` 的 `version` 是发布版本唯一来源，发布时同步运行版本、UI、文档与打包文件名（`npm run hygiene` 校验一致性）。
+
+## V0.1.1 — 2026-12-29
+
+在 V0.1 基础上的一次功能与稳定性更新，并正式解除版号锁定。
+
+### 新增与改进
+
+- **工程与构建 · 监测仓库对任何用户可用**：未配置时不再显示「Git 不可用」，而是给出「未配置监测仓库」引导卡片，可直接填写本机 Git 仓库文件夹路径（根目录或任意子目录）并点「开始监测」——新增 `POST /api/repo` 校验目录位于 Git 仓库内、解析到仓库根目录、立即只读采集并热切换，保存到被 `.gitignore` 忽略的 `config.local.json`（不修改受版本控制的 `config.json`，无需重启）；已监测仓库可展开「更换监测仓库」。解析顺序为 `TRACE_PANE_REPO` → `config.json.repo` → `config.local.json` → 零配置自动识别（工具自身目录、`launch.ps1` 传入的 `TRACE_PANE_CWD` 或进程工作目录所在的 Git 工作树）。绝对路径只留在本机进程与本地配置中，API/页面只回传仓库目录名与来源（`env/config/local/auto`），校验失败不回显输入路径。
+- **多会话与并行面板**：服务端按 `sessionId` 隔离状态（内存 LRU 16 个会话，轨迹偏移、上下文重建、步速/工具采样与构成互不影响）；新增 `/api/sessions`、`/api/snapshot?session=<id>`、`/api/handoff?session=<id>`；看板顶部会话切换条展示最近 24 个会话，支持跟随最新活跃（粘滞 1.5s）与 `?session=<id>` 固定面板，不存在会话优雅回退并标 `missingId`；历史会话提示无时间戳，切换会话保留各自步速采样。
+- **上下文真值实读 + 构成拆解**：只读解析豆包聊天 IndexedDB 的 `ext.context_window_usage`（`system_prompt / messages / skills / tools` 与 `total_window_size`），命中时首卡主数字直接展示真值（无 `≈`）并附本地重建参考行，未命中才回退「本地不可读 + 估算」；构成卡展示服务端 4 个真实分量与轨迹可见内容估算（常见 4 类，最多 6 类），超窗诚实显示「估算超窗」且保留原始估算，不做伪截断。
+- **TTFT 改为前端日志实读**：优先取 `e2e_message_trace.first_token_receive_elapsed_ms`，通过 `general_agent_message_id_mapping` 归属当前会话，仅统计完整成功回合；无样本或进行中回合回退本地轨迹估算并标注口径。
+
+### 修复与稳定性
+
+- 修复 Local Storage 的 `mode_select_value` 读取：按 Chromium LevelDB 表/WAL 格式解析并保留原始字节扫描兜底，当前模型/目录命中恢复正常。
+- 修复临界百分比四舍五入：估算略低于窗口（如 99.96%）时不再向上取整成误导性的 `100.0%`，真正超窗仍标「估算超窗」。
+- Windows 可移植性加固：Git / nvidia-smi / PowerShell / 豆包 User Data 路径由系统环境变量推导，非 C 盘系统或用户目录可用；`stop.ps1` 校验 PID 对应命令行，`uninstall-autostart.ps1` 只移除指向当前目录的自启项。
+- 工程栏与系统栏改为先返回上次快照、后台异步采样，展开响应由秒级降至毫秒级；修复 0 字节空轨迹被误判为「轨迹过大」的问题并自动纠正历史错误标记。
+- 技能与自检健壮性：`SKILL.md` 路径定位与首次使用顺序、缺失/低版本 Node 中文提示、默认动作先开面板再加载服务、自检临时目录规范化为长路径（避免 Windows 8.3 短 `TEMP` 触发 `fs.watch` 断言）、自检新增面板保存监测仓库与零配置自动识别断言。
+
+### 版本管理与发布
+
+- **解除版号锁定**：从本版 **V0.1.1** 开始正常更新版本号——`package.json`（`0.1.1`）为唯一来源，同步到 `server.mjs` 的 `VERSION`、看板与 `/api/health`、`SKILL.md`、中英文 README、`SECURITY.md`、`RELEASE_MANIFEST.md` 与本文件；`hygiene.mjs` 改为校验上述版本一致性（不再禁止引入新版本号），`pack.mjs` 从 `package.json` 读取版本并校验 `server.mjs` 一致，自动清理旧版 ZIP 并生成 `trace-pane-skill-V0.1.1.zip`；GitHub Release 见 [Releases · v0.1.1](https://github.com/ZenHG/trace-pane/releases/tag/v0.1.1)。
 
 ## V0.1 — 2026-12-29
 
@@ -16,7 +39,7 @@
 - **安全与隐私**：回环 Host 校验、同源写入门禁（`X-Trace-Pane: 1` + JSON）、64KB 请求体上限、无 CORS、CSP 与安全响应头、日志/进程路径脱敏、默认不读取任何仓库。
 - **开源发布**：MIT 许可证（中性署名 `trace-pane contributors`）、中英文 README、CONTRIBUTING、SECURITY、LICENSING、THIRD_PARTY_NOTICES、Issue/PR 模板、GitHub Actions（`check` + `hygiene`）、离线卫生门禁、自包含技能包打包脚本 `pack.mjs`（`npm run pack`）。
 
-### 开源发布后查缺补漏（2026-12-29，仍属 V0.1）
+### 开源发布后查缺补漏（2026-12-29，纳入 V0.1.1）
 
 - **修复 `SKILL.md` 路径定位**：改为直接校验候选目录自身是否包含 `launch.ps1`，顺序为 `TRACE_PANE_HOME` → 当前工作目录（含 `dist\trace-pane`）→ `%USERPROFILE%\trace-pane`（含 `dist\trace-pane`）→ 豆包 `.user_skills\trace-pane` → 工作区 `trace-pane`；移除写死的开发机路径；找不到时给出可执行的补救提示。此前版本在全新克隆或仅安装技能入口时会解析不到技能目录。
 - **`SKILL.md` 新增「首次使用（Agent 检查顺序）」**：确认 Windows + Node.js 18+ → 定位技能目录 → 运行 `launch.ps1` 读取实际端口 → 在右侧标签打开并检查 `/api/health`。
@@ -43,4 +66,4 @@
 
 ## 更早的预发布记录
 
-正式开仓前的内部迭代记录保留在 Git 历史中；V0.1 公开仓库只保留面向用户的版本记录。
+正式开仓前的内部迭代记录保留在 Git 历史中；公开仓库只保留面向用户的正式版本记录。

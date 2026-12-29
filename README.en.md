@@ -1,11 +1,11 @@
-# Trace Pane (V0.1) · 会话轨迹窗
+# Trace Pane (V0.1.1) · 会话轨迹窗
 
 [简体中文](README.md) · English
 
 A local, read-only dashboard for the Doubao desktop app (an independent third-party open-source tool, not affiliated with Doubao): a zero-dependency Node service plus a single-file HTML page, listening only on `127.0.0.1`. Open it in a Doubao right-side workspace tab to see the current session's context estimate, model, reasoning effort, quota usage, hot-cache hint, model catalog, and optional project/hardware details.
 
 - **Repository**: [github.com/ZenHG/trace-pane](https://github.com/ZenHG/trace-pane) (default branch `main`)
-- **Download**: [Releases · v0.1.0](https://github.com/ZenHG/trace-pane/releases/latest) (asset `trace-pane-skill-V0.1.zip`)
+- **Download**: [Releases · v0.1.1](https://github.com/ZenHG/trace-pane/releases/latest) (asset `trace-pane-skill-V0.1.1.zip`)
 - **Feedback**: [Issues](https://github.com/ZenHG/trace-pane/issues) · **Security**: use [private vulnerability reporting](https://github.com/ZenHG/trace-pane/security/advisories/new); do not disclose exploitable details publicly
 
 > **Unofficial notice**: This is an independent third-party open-source tool. It is not affiliated with, authorized, endorsed, or sponsored by ByteDance or Doubao. “Doubao” is used only to describe the desktop app it is compatible with and reads data from. The product and repository names stay neutral; Doubao marks are not used as the product name, repository name, logo, or icon. Do not call this project “official Doubao monitoring” or “Doubao Monitor”.
@@ -31,7 +31,7 @@ The dashboard separates **read**, **estimated**, **stale**, and **unknown** valu
 
 ## Install (recommended: upload as a Doubao skill)
 
-1. **Download the skill package** from [Releases](https://github.com/ZenHG/trace-pane/releases/latest): `trace-pane-skill-V0.1.zip` (or clone the repo and run `npm run pack`, which produces the same package in `dist\trace-pane\` and `dist\trace-pane-skill-V0.1.zip`). **Do not download only `SKILL.md`** — the runtime files (`launch.ps1`, `server.mjs`, `index.html`, etc.) are required.
+1. **Download the skill package** from [Releases](https://github.com/ZenHG/trace-pane/releases/latest): `trace-pane-skill-V0.1.1.zip` (or clone the repo and run `npm run pack`, which produces the same package in `dist\trace-pane\` and `dist\trace-pane-skill-V0.1.1.zip`). **Do not download only `SKILL.md`** — the runtime files (`launch.ps1`, `server.mjs`, `index.html`, etc.) are required.
 2. **Upload it to Doubao**: open Doubao →「插件·技能·伙伴」→「技能」→「+ 添加」→「上传技能」→ drop the ZIP in (or select the extracted `trace-pane` folder). `SKILL.md` sits at the ZIP root, matching Doubao's requirement that the archive/folder contains `SKILL.md` with a YAML name and description at the top.
 3. **Start using it**: type `/` or `@` in the task box and pick「会话轨迹窗」or `trace-pane`, or simply ask to open the local session dashboard. When invoked, the skill locates or starts the local service and opens the dashboard in a right-side workspace tab; if Node.js is missing, install [Node.js LTS](https://nodejs.org/) and retry.
 
@@ -142,11 +142,11 @@ The monitored repository is resolved in this order: `TRACE_PANE_REPO` → `confi
 ## Release and open-source hygiene
 
 - **License**: [MIT](LICENSE), with neutral collective attribution `trace-pane contributors`. License scope and trademark boundary are in [LICENSING.md](LICENSING.md); third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- **Security policy**: see [SECURITY.md](SECURITY.md) (V0.1 and `main` are supported; report vulnerabilities privately and do not disclose exploitable details in public issues).
+- **Security policy**: see [SECURITY.md](SECURITY.md) (V0.1.1 and `main` are supported; report vulnerabilities privately and do not disclose exploitable details in public issues).
 - **Contributing**: see [CONTRIBUTING.md](CONTRIBUTING.md) (zero runtime dependencies, loopback only, do not change data semantics, keep docs in sync, run checks before committing).
-- **Changelog**: see [CHANGELOG.md](CHANGELOG.md) (current public version V0.1; version bumps only after a formal release).
+- **Changelog**: see [CHANGELOG.md](CHANGELOG.md) (current public version V0.1.1; versions advance normally as major.minor.patch, with `package.json` `version` as the release source of truth and runtime/UI/docs/archive names synchronized at release).
 - **Release manifest**: see [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md). The self-contained skill ZIP contains exactly 17 delivered files (`SKILL.md`, `assets/icon.png`, source, scripts, autostart scripts, docs, license) with `SKILL.md` at the ZIP root; `state/`, `logs/`, `run/`, `dist/`, screenshots, backups, private config, and repository-governance docs are not included.
-- **Packaging**: `npm run pack` (`pack.mjs`, zero dependencies) copies the 17 delivered files to `dist\trace-pane\` and writes a root-level `dist\trace-pane-skill-V0.1.zip`, then verifies each file. Outputs are git-ignored; the official asset is attached to [GitHub Release v0.1.0](https://github.com/ZenHG/trace-pane/releases).
+- **Packaging**: `npm run pack` (`pack.mjs`, zero dependencies) reads the version from `package.json` (and verifies it matches `server.mjs`), copies the 17 delivered files to `dist\trace-pane\`, and writes a root-level `dist\trace-pane-skill-V0.1.1.zip`, then verifies each file. Outputs are git-ignored; the official asset is attached to [GitHub Release v0.1.1](https://github.com/ZenHG/trace-pane/releases/tag/v0.1.1) (older versions remain under [Releases](https://github.com/ZenHG/trace-pane/releases)).
 - **Doubao skill spec checklist**: `name` is 1–64 chars and globally unique (`trace-pane`), `description` is non-empty and ≤300 chars (currently 127); `metadata.display_name` (≤128), `metadata.display_description` (≤300), and `metadata.icon` (`./`-prefixed, bundled PNG/JPG, 512×512, ≤500KB; `assets/icon.png` is 512×512 PNG, 329,355 bytes) are optional display fields that fall back to `name` / `description`. The package has 17 entries, about 0.9MB unpacked and 0.5MB zipped (both under 1MB; exact bytes are printed by `npm run pack`), well under Doubao's upload limits (ZIP ≤16MB, ≤1024 entries, single file ≤2MB, total unpacked ≤16MB).
 - **Trademark and naming boundary**: the product and repository names stay neutral; Doubao marks are not used as the product name, repository name, logo, or icon; the first category title is “当前会话 · 实时观测” and the footer shows the unofficial notice; “Doubao” appears only in compatibility and data-source descriptions.
 - **Zero dependencies**: Node built-ins only; no npm packages or vendored third-party code; `package.json` has empty `dependencies` and no `npm install` is required.

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Trace Pane self-test (V0.1).
+ * Trace Pane self-test.
  * Run: node selftest.mjs
  * Read-only against the live local service + isolated temp servers (fixture + real IndexedDB copy) for write/refresh/context checks.
+ * Version-agnostic: compares /api/health and UI against the VERSION constant in server.mjs.
  * Paths are auto-detected (Chromium / Doubao profile); override with CHROME_PATH / DOUBAO_PROFILE_DIR / DOUBAO_LOCAL_STORAGE_DIR / DOUBAO_LAUNCHER_IDB_DIR.
  */
 import fs from 'node:fs';
@@ -16,6 +17,8 @@ import { spawn, spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.TRACE_PANE_URL || 'http://127.0.0.1:47831';
+const EXPECTED_VERSION = (fs.readFileSync(path.join(__dirname, 'server.mjs'), 'utf8').match(/const VERSION = '([^']+)'/) || [])[1] || '';
+const EXPECTED_DISPLAY_VERSION = `V${EXPECTED_VERSION}`;
 function detectChrome() {
   if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
   const pw = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
@@ -135,8 +138,8 @@ async function getFreePort() {
 // ---------------------------------------------------------------- 1. Core / modules / lazy policy
 section('核心与按需策略');
 const health = await fetchJson(`${BASE}/api/health`);
-check('health V0.1（含进程资源自报 rssMB / heapUsedMB 与 gzip 标记）',
-  health.status === 200 && health.json?.ok === true && health.json?.version === '0.1' &&
+check(`health ${EXPECTED_DISPLAY_VERSION}（含进程资源自报 rssMB / heapUsedMB 与 gzip 标记）`,
+  health.status === 200 && health.json?.ok === true && health.json?.version === EXPECTED_VERSION &&
   typeof health.json?.rssMB === 'number' && health.json.rssMB > 0 && typeof health.json?.heapUsedMB === 'number' && health.json.gzip === true,
   `version=${health.json?.version} pid=${health.json?.pid} rss=${health.json?.rssMB}MB heap=${health.json?.heapUsedMB}MB`);
 
@@ -741,7 +744,7 @@ if (fs.existsSync(CHROME)) {
       JSON.stringify(cacheUi.before?.presets) === JSON.stringify(['60', '120', '180', '300']) &&
       cacheUi.got?.ttlSec === 120 && cacheUi.got?.warnBeforeSec === 30 && cacheUi.afterTtl === '120' &&
       /参考 TTL 120s（本地经验值，非豆包官方缓存时长，可调）/.test(cacheUi.cardText || '') && /参考预警提前 30s/.test(cacheUi.cardText || '') && /参考热窗已更新/.test(cacheUi.toast || '') &&
-      cacheUi.ver === 'V0.1' && /V0\.1/.test(cacheUi.foot || ''),
+      cacheUi.ver === EXPECTED_DISPLAY_VERSION && (cacheUi.foot || '').includes(EXPECTED_DISPLAY_VERSION),
       `before=${cacheUi.before?.ttl}/${cacheUi.before?.warn}s → got=${cacheUi.got?.ttlSec}/${cacheUi.got?.warnBeforeSec}s afterInput=${cacheUi.afterTtl} ver=${cacheUi.ver} toast=${shortText(cacheUi.toast || '', 34)}`);
     await sleep(1300); // next real poll restores live cacheWatch
     const click = (id) => ev(`document.querySelector('[data-cat-toggle="${id}"]').click()`);
