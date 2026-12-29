@@ -20,10 +20,10 @@
 
 - **修复 `SKILL.md` 路径定位**：改为直接校验候选目录自身是否包含 `launch.ps1`，顺序为 `TRACE_PANE_HOME` → 当前工作目录（含 `dist\trace-pane`）→ `%USERPROFILE%\trace-pane`（含 `dist\trace-pane`）→ 豆包 `.user_skills\trace-pane` → 工作区 `trace-pane`；移除写死的开发机路径；找不到时给出可执行的补救提示。此前版本在全新克隆或仅安装技能入口时会解析不到技能目录。
 - **`SKILL.md` 新增「首次使用（Agent 检查顺序）」**：确认 Windows + Node.js 18+ → 定位技能目录 → 运行 `launch.ps1` 读取实际端口 → 在右侧标签打开并检查 `/api/health`。
-- **技能展示信息**：`description` 改为面向用户自然问法的触发描述（127 字符 ≤ 300）；新增 `metadata.display_name / display_description / icon` 与 `assets/icon.png`（512×512 PNG，约 322KB，中性双栏观测面板图形，不含豆包/Doubao 标识）。
+- **技能展示信息**：`description` 改为面向用户自然问法的触发描述（127 字符 ≤ 300）；新增 `metadata.display_name / display_description / icon` 与 `assets/icon.png`（512×512 PNG，329,355 字节，中性双栏观测面板图形，不含豆包/Doubao 标识）。
 - **`launch.ps1`**：缺失 Node.js 或版本低于 18 时抛出中文错误（`NODE_NOT_FOUND` / `NODE_VERSION_TOO_OLD`），提示安装 Node.js LTS 或设置 `NODE_EXE`。
 - **安装文档**：README（中/英）新增「环境要求」「安装（推荐：上传为豆包技能）」「常见安装问题」「卸载与清理」，写明 Releases 下载 ZIP、豆包「插件·技能·伙伴 → 技能 → + 添加 → 上传技能」上传路径（ZIP 或解压文件夹，根目录直接有 `SKILL.md`）与 `/`、`@` 调用方式；修正原先“把 `SKILL.md` 设为预装技能”的歧义表述。
-- **打包与发布**：新增 `pack.mjs`（`npm run pack`），生成根级 `trace-pane-skill-V0.1.zip`（17 个交付文件、ZIP 约 482KB / 解压约 842KB），并逐文件校验一致性；GitHub Release `v0.1.0` 附件提供重建后的 ZIP。修复此前“文档指向 `dist` 但公开仓库没有 `dist/` 与生成命令”的断链。
+- **打包与发布**：新增 `pack.mjs`（`npm run pack`），生成根级 `trace-pane-skill-V0.1.zip`（17 个交付文件，ZIP 约 0.5MB / 解压约 0.9MB，实际字节数以 `npm run pack` 输出为准），并逐文件校验一致性；GitHub Release `v0.1.0` 附件提供重建后的 ZIP。修复此前“文档指向 `dist` 但公开仓库没有 `dist/` 与生成命令”的断链。
 - **中英文名称统一**：中文名由「本地会话观测台」改为「会话轨迹窗」（Trace = 轨迹、Pane = 窗格，与英文名 Trace Pane 一一对应，更简洁），同步更新 README、SKILL.md 的 `display_name`、看板页面标题与品牌位、发布清单与测试文案；`name`（`trace-pane`）与图标不变。
 - **文档整理**：README（中/英）重写为面向用户的说明，移除内部实测流水账、性能调优细节与发布决定；本地开发笔记、实测记录与发布决定移入不入库的 `dev-local/`（`.gitignore` 已排除）。`RELEASE_MANIFEST.md` 精简为文件清单与豆包技能规格核对。
 - **链接修复**：仓库内所有链接改为显式 Markdown 链接或尖括号 URL，修复 GitHub 自动链接把紧跟其后的全角中文括号吞进 href 导致仓库链接返回 404 的问题；卫生门禁新增对应检查。
@@ -32,7 +32,8 @@
 - **修复技能调用卡住**：`SKILL.md` 启动/停止命令改为在当前 PowerShell 直接 `& "$mon\launch.ps1"`，避免在 Agent 工具中套 `powershell -File` 时 Node 子进程继承输出管道导致命令不返回；并明确默认动作为选中技能即用 `sidebar_create_tab` 打开看板。完整技能包（17 个文件）同步安装到 `.user_skills\trace-pane`。
 - **修复当前模型读取失败（导致首卡「未读到豆包模型 / 窗口未知」）**：`mode_select_value` 改为按 Chromium Local Storage 的 LevelDB 表/WAL 格式解析（并保留旧版原始字节扫描兜底），不再因值长度 varint 中出现可打印字节而漏读；`selftest.mjs` 的同步扫描逻辑一并修正。
 - **修复临界百分比四舍五入**：估算用量略低于窗口（如 99.96%）时显示 `99.9%`，不再向上取整成误导性的 `100.0%`（真正超窗仍标「估算超窗」）。
-- **安装位置说明（任意盘符）**：README（中/英）与 `SKILL.md` 明确不要求装在 C 盘——脚本按自身目录定位、不写死盘符、不使用硬链接/符号链接；自定义目录（如 `D:\Tools\trace-pane`）可用 `TRACE_PANE_HOME` 指定，移动目录后重跑 `install-autostart.ps1` 更新自启快捷方式。
+- **安装位置说明（任意盘符）**：README（中/英）与 `SKILL.md` 明确不要求装在 C 盘——脚本按自身目录定位、不写死盘符、不使用硬链接/符号链接；自定义目录（如 `D:\Tools\trace-pane`）可用 `TRACE_PANE_HOME` 指定，移动目录后重跑 `install-autostart.ps1` 更新自启快捷方式。说明豆包客户端自身会把上传的技能放到其用户数据目录（默认在 `%LOCALAPPDATA%`，随豆包设置变化），这是平台行为，不是本工具写死 C 盘。
+- **二次查缺补漏**：运行时系统路径（Git / nvidia-smi / PowerShell / 豆包 User Data）改由 `SystemRoot`、`ProgramFiles`、`ProgramFiles(x86)`、`LOCALAPPDATA` 环境变量推导，Windows 或用户目录不在 C 盘时仍可工作；`stop.ps1` 校验 PID 对应的 node 命令行确实运行当前目录 `server.mjs`，避免 PID 复用误杀其他 node 进程；`uninstall-autostart.ps1` 只移除指向当前目录的自启快捷方式；同步修正 README/README.en/发布清单中的图标与包体积、移除 README 中容易过时的自检计数，并在 `hygiene.mjs` 中禁止 README 出现原始自检计数。
 
 ## 更早的预发布记录
 

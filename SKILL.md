@@ -33,8 +33,11 @@ if (-not $mon) {
     (Join-Path $env:USERPROFILE 'trace-pane'),
     (Join-Path $env:USERPROFILE 'trace-pane\dist\trace-pane'),
     "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\.user_skills\trace-pane",
+    "$env:LOCALAPPDATA\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\trace-pane",
     "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane",
-    "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane\dist\trace-pane"
+    "$env:LOCALAPPDATA\Doubao\User Data\Default\.doubao\agent_mode\workspace\trace-pane",
+    "$env:LOCALAPPDATA\Doubao\User Data\Profile *\.doubao\agent_mode\workspace\trace-pane\dist\trace-pane",
+    "$env:LOCALAPPDATA\Doubao\User Data\Default\.doubao\agent_mode\workspace\trace-pane\dist\trace-pane"
   )
   foreach ($c in $cands) {
     foreach ($d in @(Get-Item -Path $c -ErrorAction SilentlyContinue)) {

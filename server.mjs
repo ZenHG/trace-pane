@@ -66,17 +66,21 @@ function firstExisting(candidates, fallback) {
   for (const c of candidates) { if (c && fs.existsSync(c)) return c; }
   return fallback;
 }
+const SYS_ROOT = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+const PROG_FILES = process.env.ProgramFiles || 'C:\\Program Files';
+const PROG_FILES_X86 = process.env['ProgramFiles(x86)'] || '';
 const GIT_EXE = process.env.GIT_EXE || firstExisting([
-  'C:\\Program Files\\Git\\cmd\\git.exe',
-  'C:\\Program Files\\Git\\bin\\git.exe',
+  path.join(PROG_FILES, 'Git', 'cmd', 'git.exe'),
+  path.join(PROG_FILES, 'Git', 'bin', 'git.exe'),
+  PROG_FILES_X86 && path.join(PROG_FILES_X86, 'Git', 'cmd', 'git.exe'),
 ], 'git');
 const NVIDIA_EXE = process.env.NVIDIA_SMI || firstExisting([
-  'C:\\Windows\\System32\\nvidia-smi.exe',
-  'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
+  path.join(SYS_ROOT, 'System32', 'nvidia-smi.exe'),
+  path.join(PROG_FILES, 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe'),
 ], 'nvidia-smi');
 const PS_EXE = process.env.POWERSHELL_EXE || firstExisting([
-  'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-  'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\pwsh.exe',
+  path.join(SYS_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  path.join(SYS_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'pwsh.exe'),
 ], 'powershell.exe');
 
 // ---------------------------------------------------------------- helpers
@@ -442,11 +446,13 @@ function handlePush(payload) {
 // The code may live in an arbitrary clone / installed skill directory, while Doubao's workspace
 // (and its .sessions trajectories) lives under `<Profile N>\.doubao\agent_mode\workspace`.
 // Resolve them separately: env override -> legacy nested layout -> most recently active profile workspace.
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+const DEFAULT_DOUBAO_USER_DATA = path.join(LOCAL_APP_DATA, 'Doubao', 'User Data');
 const WORKSPACE_DIR = (() => {
   if (process.env.DOUBAO_AGENT_WORKSPACE) return path.resolve(process.env.DOUBAO_AGENT_WORKSPACE);
   const m = /^(.+[\\/]\.doubao[\\/]agent_mode[\\/]workspace)(?:[\\/]|$)/i.exec(__dirname);
   if (m) return m[1];
-  const userData = process.env.DOUBAO_USER_DATA_DIR || path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data');
+  const userData = process.env.DOUBAO_USER_DATA_DIR || DEFAULT_DOUBAO_USER_DATA;
   let best = '', bestM = -1;
   try {
     for (const name of fs.readdirSync(userData)) {
@@ -467,7 +473,7 @@ function discoverProfileDir() {
   if (process.env.DOUBAO_PROFILE_DIR) return path.resolve(process.env.DOUBAO_PROFILE_DIR);
   const hostsWorkspace = path.resolve(WORKSPACE_DIR, '..', '..', '..');
   if (fs.existsSync(path.join(hostsWorkspace, 'Local Storage')) || fs.existsSync(path.join(hostsWorkspace, 'IndexedDB'))) return hostsWorkspace;
-  const userData = process.env.DOUBAO_USER_DATA_DIR || path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data');
+  const userData = process.env.DOUBAO_USER_DATA_DIR || DEFAULT_DOUBAO_USER_DATA;
   let best = '', bestMtime = -1;
   try {
     for (const name of fs.readdirSync(userData)) {
@@ -482,7 +488,7 @@ function discoverProfileDir() {
   return best;
 }
 const DOUBAO_PROFILE_DIR = discoverProfileDir();
-const DOUBAO_USER_DATA_DIR = process.env.DOUBAO_USER_DATA_DIR || (DOUBAO_PROFILE_DIR ? path.dirname(DOUBAO_PROFILE_DIR) : path.join(os.homedir(), 'AppData', 'Local', 'Doubao', 'User Data'));
+const DOUBAO_USER_DATA_DIR = process.env.DOUBAO_USER_DATA_DIR || (DOUBAO_PROFILE_DIR ? path.dirname(DOUBAO_PROFILE_DIR) : DEFAULT_DOUBAO_USER_DATA);
 const LOCAL_STORAGE_DIR = process.env.DOUBAO_LOCAL_STORAGE_DIR || firstExisting([
   DOUBAO_PROFILE_DIR && path.join(DOUBAO_PROFILE_DIR, 'Local Storage', 'leveldb'),
 ], '');

@@ -38,7 +38,7 @@
 
 - **固定入口**：安装后可在豆包「工作台 → 创建/自定义工作台」把「会话轨迹窗」技能加入并保存为个人工作台，之后从工作台列表一键进入。
 - **升级 / 重装**：在豆包「技能 → 管理」中替换或删除旧技能，再上传新 ZIP。
-- **安装位置（任意盘符）**：不要求装在 C 盘。完整技能包可解压到任意盘符目录（例如 `D:\Tools\trace-pane` 或 `%USERPROFILE%\trace-pane`）；脚本全部按自身所在目录定位，不写死 `C:`，不使用硬链接/符号链接。上传技能后若技能没自动找到运行文件，把用户环境变量 `TRACE_PANE_HOME` 设为该目录即可（`[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，重开终端/豆包后生效）。`install-autostart.ps1` 生成的自启快捷方式指向当前目录；以后移动目录或换盘，重新运行一次 `install-autostart.ps1` 更新即可。
+- **安装位置（任意盘符）**：不要求装在 C 盘。完整技能包可解压到任意盘符目录（例如 `D:\Tools\trace-pane` 或 `%USERPROFILE%\trace-pane`）；脚本全部按自身所在目录定位，不写死 `C:`，不使用硬链接/符号链接。上传给豆包的技能包由豆包客户端复制到它自己的用户数据目录（默认 `%LOCALAPPDATA%\Doubao\User Data\...`，随豆包数据目录设置变化），这是豆包自身的管理方式；若你希望把运行文件放在其它盘，解压到自定义目录并把用户环境变量 `TRACE_PANE_HOME` 设为该目录即可（`[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，重开终端/豆包后生效）。`install-autostart.ps1` 生成的自启快捷方式指向当前目录，`uninstall-autostart.ps1` 只移除指向当前目录的自启项；以后移动目录或换盘，重新运行一次 `install-autostart.ps1` 更新即可。
 - **技能包内容**：共 17 个文件——`SKILL.md`、`assets/icon.png` 与 15 个根目录文件。`metadata.icon` 是豆包技能规范里的可选展示字段（512×512 PNG，≤500KB），不配置图标也能上传和使用。
 - **关于豆包技能商店**：上架「豆包推荐」商店需要企业资质与平台审核；个人使用走「上传技能」即可，不依赖商店。技能靠 `SKILL.md` 的名称与描述匹配用户提问，所以请使用 `trace-pane` / 「会话轨迹窗」或“上下文用量、额度消耗、热缓存”等词来触发。
 
@@ -136,7 +136,7 @@ node report.mjs --clear
 - **版本记录**：见 [CHANGELOG.md](CHANGELOG.md)（当前公开版本 V0.1；正式发布后的更新再递增版本号）。
 - **发布包清单**：见 [RELEASE_MANIFEST.md](RELEASE_MANIFEST.md)。自包含技能 ZIP 固定包含 17 个交付文件（`SKILL.md`、`assets/icon.png`、源码、脚本、自动启动脚本、文档与许可证），`SKILL.md` 在 ZIP 根目录；`state/`、`logs/`、`run/`、`dist/`、截图、备份、私有配置与仓库治理文档不进入 ZIP。
 - **打包方式**：`npm run pack`（`pack.mjs`，零依赖）把 17 个交付文件复制到 `dist\trace-pane\` 并写出根级 `dist\trace-pane-skill-V0.1.zip`，随后逐文件校验一致性；产物被 `.gitignore` 忽略，正式附件随 [GitHub Release v0.1.0](https://github.com/ZenHG/trace-pane/releases) 提供。
-- **豆包技能规范对照**：按豆包开放平台技能开发规范，`name` 为 1–64 字符且全平台唯一（本技能 `trace-pane`），`description` 非空且 ≤300 字符（当前 127 字符）；`metadata.display_name`（≤128 字符）、`metadata.display_description`（≤300 字符）、`metadata.icon`（`./` 开头、包内 PNG/JPG、512×512、≤500KB；当前 `assets/icon.png` 为 512×512 PNG、约 322KB）为可选展示字段，缺省时使用 `name` / `description`。整包 17 个条目、解压约 842KB、ZIP 约 482KB，低于豆包上传上限（ZIP ≤16MB、条目 ≤1024、单文件 ≤2MB、解压总量 ≤16MB）。
+- **豆包技能规范对照**：按豆包开放平台技能开发规范，`name` 为 1–64 字符且全平台唯一（本技能 `trace-pane`），`description` 非空且 ≤300 字符（当前 127 字符）；`metadata.display_name`（≤128 字符）、`metadata.display_description`（≤300 字符）、`metadata.icon`（`./` 开头、包内 PNG/JPG、512×512、≤500KB；当前 `assets/icon.png` 为 512×512 PNG、329,355 字节）为可选展示字段，缺省时使用 `name` / `description`。整包 17 个条目，解压约 0.9MB、ZIP 约 0.5MB（均小于 1MB，具体字节数以 `npm run pack` 输出为准），低于豆包上传上限（ZIP ≤16MB、条目 ≤1024、单文件 ≤2MB、解压总量 ≤16MB）。
 - **商标与命名边界**：产品名与仓库名保持中性，不使用“豆包/Doubao”作为产品名、仓库名、LOGO 或图标；界面分类标题使用「当前会话 · 实时观测」，页脚显示非官方声明，“豆包”只出现在兼容对象与数据来源说明中。
 - **零依赖**：仅使用 Node 内置模块，无 npm 包、无第三方源码拷贝；`package.json` 的 `dependencies` 为空，无需 `npm install`。
 - **文档语言**：`README.md`（简体中文）与 `README.en.md`（English）顶部互相链接；治理文档以中英双语或英文提供。本机开发笔记、实测记录与发布决定不进入仓库（见 `.gitignore` 的 `dev-local/`）。
@@ -153,7 +153,7 @@ node selftest.mjs  # 全量本机自检（需要 Windows + 豆包桌面端数据
 - `npm run check` 与 `npm run hygiene` 是离线、跨平台的，GitHub Actions 在 Ubuntu 上运行这两项（见 `.github/workflows/ci.yml`）。
 - `node selftest.mjs` 面向当前 Windows 本机环境，覆盖：HTTP 服务与安全/隐私回归、gzip、四分类与懒加载、模型目录 live 解析与 stale 降级、发送记录采样与模型链路对照、额度消耗去重与 `latestCharged`、上下文双轨 10 步重建、端口顺延与已有实例复用、无头 Chromium 渲染与 CDP 交互、按卡 DOM 复用与偏好迁移等。
 - 自检包含**实时断言**，与当前机器状态耦合：要求豆包桌面端数据与当前模型菜单结构可读、本机 WMI 能读到子进程命令行，并要求当前会话最近一次发送/计费属于模型目录里的对话模型。如果最近一笔计费来自图片生成等非对话模型，看板会按设计显示「检测到模型路由/切换」「窗口未知」，对应的 6 项固定断言会失败——这是诚实行为而非代码回归；隔离夹具覆盖其余确定性分支。
-- 本项目开源发布时的完整通过记录为 159 passed / 0 failed；本机后续实测记录见本地开发笔记（不入库）。
+- 本项目完整本机自检在 Windows + 豆包桌面端数据 + 无头 Chromium/Edge 环境下通过；本机后续实测记录见本地开发笔记（不入库）。
 
 ## 环境变量
 

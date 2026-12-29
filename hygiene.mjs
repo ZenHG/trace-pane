@@ -200,8 +200,8 @@ try { trackedLocal = execFileSync('git', ['ls-files', '--', 'dev-local'], { cwd:
 check('Local dev docs (dev-local/) are git-ignored and untracked', gitignore.split(/\r?\n/).some((l) => l.trim() === 'dev-local/') && !trackedLocal && !coreFiles.some((f) => f.startsWith('dev-local')));
 // Open-source README stays user-facing: no local paths or raw test tallies.
 check('README does not leak local machine paths or raw test tallies',
-  !/[A-Z]:\\\\?(?:Users|trace-pane)|154 passed|158 passed|Profile\s+4/i.test(readmeZh) &&
-  !/[A-Z]:\\\\?(?:Users|trace-pane)|154 passed|158 passed|Profile\s+4/i.test(readmeEn));
+  !/[A-Z]:\\\\?(?:Users|trace-pane)|\b\d+\s+passed|Profile\s+4/i.test(readmeZh) &&
+  !/[A-Z]:\\\\?(?:Users|trace-pane)|\b\d+\s+passed|Profile\s+4/i.test(readmeEn));
 
 // 9. Scan all repository text files (excluding runtime/build dirs) for privacy/forbidden residue
 function exists(rel) { return fs.existsSync(path.join(ROOT, rel)); }
