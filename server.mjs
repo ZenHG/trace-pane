@@ -540,6 +540,8 @@ function cachedDirListing(state, dir, scanFn) {
 // Doubao persists the selected model in Local Storage (`mode_select_value`). Read it directly, read-only.
 // Per-file cache keyed by name:size:mtime: unchanged files are never re-read, only a file whose
 // size/mtime changed is scanned again (the Local Storage folder can be several MB).
+// Chromium stores Local Storage in a LevelDB: parse table/WAL blocks first (handles binary varints of any
+// byte value), then fall back to a raw scan for synthetic/legacy fixtures.
 const localModelCache = { sig: '', value: null };
 const localModelFileCache = new Map();
 const localModelListCache = { dir: null, at: 0, dirty: true, watcher: null, value: null };
@@ -560,30 +562,67 @@ function listLocalModelFiles() {
     } catch { return []; }
   });
 }
+function decodeLocalStorageValue(buf) {
+  if (!buf || !buf.length) return '';
+  const body = buf.subarray(1);
+  if (buf[0] === 0) return body.toString('utf16le').replace(/\u0000+$/, '');
+  if (buf[0] === 1) return body.toString('latin1');
+  return buf.toString('utf8');
+}
+function scanLocalStorageModel(f) {
+  // 1) Proper LevelDB parse: Local Storage keys look like `_<origin>\x00\x01mode_select_value`.
+  try {
+    const rows = f.path.toLowerCase().endsWith('.log') ? idbParseWal(fs.readFileSync(f.path)) : idbParseTable(f.path);
+    let best = null;
+    for (const r of rows) {
+      if (r.type !== 1 || !r.value) continue;
+      const ks = r.key.toString('latin1');
+      if (!ks.endsWith('mode_select_value')) continue;
+      const pri = ks.startsWith('_chrome://doubao-launcher\x00') ? 3 : ks.startsWith('_chrome://doubao-chat\x00') ? 2 : 1;
+      const key = decodeLocalStorageValue(r.value).trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(key)) continue;
+      const seq = Number(r.seq) || 0;
+      if (!best || pri > best.pri || (pri === best.pri && seq >= best.seq)) best = { key, pri, seq };
+    }
+    if (best) return best;
+  } catch {}
+  // 2) Fixture/legacy fallback: raw byte scan; tolerate arbitrary bytes between the key and the value.
+  let s; try { s = fs.readFileSync(f.path).toString('latin1'); } catch { return null; }
+  let key = null, m;
+  const reLauncher = /doubao-launcher[\s\S]{0,48}?mode_select_value[\s\S]{1,96}?(person-[a-z0-9.\-]{4,80}|seed-[a-z0-9.\-]{2,80}|[a-z][a-z0-9.\-]{4,80})/g;
+  while ((m = reLauncher.exec(s))) key = m[1];
+  if (!key) {
+    const reOld = /mode_select_value[\x00-\x1f\x80-\xff:\x21]{1,24}?([a-z][a-z0-9.\-]{4,80})/g;
+    while ((m = reOld.exec(s))) key = m[1];
+  }
+  return key ? { key, pri: 1, seq: 0 } : null;
+}
 function readDoubaoModelSelection() {
   const now = Date.now();
   const files = listLocalModelFiles();
   const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
   if (sig && sig === localModelCache.sig && localModelCache.value) return localModelCache.value;
 
-  const re = /mode_select_value[\x00-\x1f\x80-\xff:\x21]{1,24}?([a-z][a-z0-9.\-]{4,80})/g;
-  let key = null, file = null, updatedAt = null;
+  let pick = null;
   for (const f of files) {
     const fSig = `${f.size}:${Math.round(f.mtimeMs)}`;
     let ent = localModelFileCache.get(f.name);
     if (!ent || ent.sig !== fSig) {
       let found = null;
-      try {
-        const buf = fs.readFileSync(f.path);
-        const s = buf.toString('latin1');
-        let m;
-        while ((m = re.exec(s))) found = m[1];
-      } catch {}
-      ent = { sig: fSig, key: found };
+      try { found = scanLocalStorageModel(f); } catch {}
+      ent = { sig: fSig, found };
       localModelFileCache.set(f.name, ent);
     }
-    if (ent.key) { key = ent.key; file = f.name; updatedAt = Math.round(f.mtimeMs); }
+    const found = ent.found;
+    if (found && found.key) {
+      if (!pick || found.pri > pick.pri || (found.pri === pick.pri && (found.seq || 0) >= (pick.seq || 0))) {
+        pick = { ...found, file: f.name, updatedAt: Math.round(f.mtimeMs) };
+      }
+    }
   }
+  const key = pick ? pick.key : null;
+  const file = pick ? pick.file : null;
+  const updatedAt = pick ? pick.updatedAt : null;
   const hit = key ? findCatalogModel(key) : null;
   const value = key
     ? {

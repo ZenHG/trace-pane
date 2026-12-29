@@ -837,7 +837,10 @@ function modelConfigText(m) {
         barW = 100;
         numTitle = '本地重建估算（经验口径，非服务端数值）：单轮累计原始估算 ~' + fmtTok1(rawUsed != null ? rawUsed : used) + (ctx.rawPct != null ? '（约 ' + fmtPct(ctx.rawPct, 1) + ' 窗口）' : '') + '，未丢弃事件，仅标估算超窗';
       } else {
-        numHtml = '<span class="ctx-approx">≈</span> ' + esc(fmtTok1(used)) + '<span class="ctx-den"> / ' + esc(fmtTok1(winW)) + (pct != null ? ' · ' + fmtPct(pct, 1) : '') + '</span>';
+        // A value just below the window (e.g. 99.96%) must not round up to a misleading "100.0%" while not over.
+        var pctS = pct != null ? fmtPct(pct, 1) : '';
+        if (pct != null && pct < 1 && pctS === '100.0%') pctS = '99.9%';
+        numHtml = '<span class="ctx-approx">≈</span> ' + esc(fmtTok1(used)) + '<span class="ctx-den"> / ' + esc(fmtTok1(winW)) + (pctS ? ' · ' + pctS : '') + '</span>';
         barW = clamp01(toNum(ctx.barPct) != null ? ctx.barPct : pct) * 100;
         numTitle = '本地重建估算（经验口径，非服务端数值）：' + (ctx.sourceLabel || '');
       }

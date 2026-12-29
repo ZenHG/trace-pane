@@ -29,6 +29,9 @@
 - **链接修复**：仓库内所有链接改为显式 Markdown 链接或尖括号 URL，修复 GitHub 自动链接把紧跟其后的全角中文括号吞进 href 导致仓库链接返回 404 的问题；卫生门禁新增对应检查。
 - **文案一致**：统一自动保温描述为无 shell 的 `execFile` + 元字符拒绝 + `TRACE_PANE_DISABLE_KEEP_WARM` 硬开关；英文 README 环境变量表补充 `TRACE_PANE_DISABLE_KEEP_WARM`；交付文件数 16 → 17 的表述在 README、清单、贡献指南、PR 模板与门禁中同步。
 - **门禁**：`hygiene.mjs` 增加 `pack.mjs`、`assets/icon.png`、SKILL 展示元数据与图标校验、`package.json.pack` 校验、`dev-local/` 跳过与干净 URL 检查；`selftest.mjs` 增加 SKILL 展示元数据与图标合规断言。
+- **修复技能调用卡住**：`SKILL.md` 启动/停止命令改为在当前 PowerShell 直接 `& "$mon\launch.ps1"`，避免在 Agent 工具中套 `powershell -File` 时 Node 子进程继承输出管道导致命令不返回；并明确默认动作为选中技能即用 `sidebar_create_tab` 打开看板。完整技能包（17 个文件）同步安装到 `.user_skills\trace-pane`。
+- **修复当前模型读取失败（导致首卡「未读到豆包模型 / 窗口未知」）**：`mode_select_value` 改为按 Chromium Local Storage 的 LevelDB 表/WAL 格式解析（并保留旧版原始字节扫描兜底），不再因值长度 varint 中出现可打印字节而漏读；`selftest.mjs` 的同步扫描逻辑一并修正。
+- **修复临界百分比四舍五入**：估算用量略低于窗口（如 99.96%）时显示 `99.9%`，不再向上取整成误导性的 `100.0%`（真正超窗仍标「估算超窗」）。
 
 ## 更早的预发布记录
 

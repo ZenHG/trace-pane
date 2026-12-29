@@ -114,7 +114,7 @@ function scanRealDoubaoModel() {
       return { f, p, mtimeMs: st.mtimeMs };
     }).filter(Boolean).sort((a, b) => a.mtimeMs - b.mtimeMs || a.f.localeCompare(b.f));
   } catch { return null; }
-  const re = /mode_select_value[\x00-\x1f\x80-\xff:\x21]{1,24}?([a-z][a-z0-9.\-]{4,80})/g;
+  const re = /doubao-launcher[\s\S]{0,48}?mode_select_value[\s\S]{1,96}?(person-[a-z0-9.\-]{4,80}|seed-[a-z0-9.\-]{2,80}|[a-z][a-z0-9.\-]{4,80})/g;
   let key = null;
   for (const x of files) {
     let buf; try { buf = fs.readFileSync(x.p); } catch { continue; }
