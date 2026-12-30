@@ -29,8 +29,8 @@ body:
     id: version
     attributes:
       label: Trace Pane version / 版本
-      description: Shown in the dashboard header and `/api/health` (current release is V0.2.0).
-      placeholder: V0.2.0
+      description: Shown in the dashboard header and `/api/health` (current release is V0.2.1).
+      placeholder: V0.2.1
     validations:
       required: true
   - type: input

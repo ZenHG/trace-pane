@@ -29,7 +29,7 @@ Thanks for improving Trace Pane. / 感谢参与会话轨迹窗。
 npm run check
 npm run hygiene
 
-# 2. Rebuild the uploadable skill package (dist/trace-pane/ + dist/trace-pane-skill-V<version>.zip; currently V0.2.0)
+# 2. Rebuild the uploadable skill package (dist/trace-pane/ + dist/trace-pane-skill-V<version>.zip; currently V0.2.1)
 npm run pack
 
 # 3. Optional local pre-commit hook
@@ -42,8 +42,8 @@ node selftest.mjs
 - `npm run check` and `npm run hygiene` are offline and cross-platform; GitHub Actions runs both on Ubuntu (`.github/workflows/ci.yml`). `selftest.mjs` is **not** run in CI because it needs a Windows host with the Doubao desktop app installed, a running local service, and headless Chromium — record its `RESULT` line in the PR when you change server/UI/API code, and say whether failures are live-data coupled.
 - After changing `index.html` only: refresh the browser page. Changing `server.mjs` or `config.json`: restart with `stop.ps1` + `launch.ps1` before re-running `selftest.mjs`.
 - Update `README.md` and `README.en.md` together, plus `SKILL.md`, `CHANGELOG.md`, `RELEASE_MANIFEST.md`, and the user-level skill when behavior or user-visible wording changes.
-- **Versioning (no longer locked)**: `package.json` `version` (`X.Y.Z`) is the single release source of truth. At release time sync it with `server.mjs` `VERSION`, the default version in `index.html`, `SKILL.md`, `README.md`, `README.en.md`, `SECURITY.md`, `RELEASE_MANIFEST.md`, and the version section in `CHANGELOG.md`; `npm run hygiene` verifies the match, and `npm run pack` derives `trace-pane-skill-V<version>.zip` from `package.json`. Document changes under the next version section (or an Unreleased draft) in `CHANGELOG.md`, then tag `vX.Y.Z` and create the GitHub Release with the rebuilt ZIP. Current version: **V0.2.0**.
-- **版本号规则（已解除锁定）**：`package.json` 的 `version`（`X.Y.Z`）是发布版本唯一来源；发布时同步更新 `server.mjs` 的 `VERSION`、`index.html` 默认版本、`SKILL.md`、`README.md`、`README.en.md`、`SECURITY.md`、`RELEASE_MANIFEST.md` 与 `CHANGELOG.md` 的版本段落，`npm run hygiene` 会校验一致，`npm run pack` 自动按版本生成 `trace-pane-skill-V<version>.zip`。未发布改动记入 `CHANGELOG.md` 的下一版本草稿；发布时打 `vX.Y.Z` tag 并创建附带 ZIP 的 GitHub Release。当前版本：**V0.2.0**。
+- **Versioning (no longer locked)**: `package.json` `version` (`X.Y.Z`) is the single release source of truth. At release time sync it with `server.mjs` `VERSION`, the default version in `index.html`, `SKILL.md`, `README.md`, `README.en.md`, `SECURITY.md`, `RELEASE_MANIFEST.md`, and the version section in `CHANGELOG.md`; `npm run hygiene` verifies the match, and `npm run pack` derives `trace-pane-skill-V<version>.zip` from `package.json`. Document changes under the next version section (or an Unreleased draft) in `CHANGELOG.md`, then tag `vX.Y.Z` and create the GitHub Release with the rebuilt ZIP. Current version: **V0.2.1**.
+- **版本号规则（已解除锁定）**：`package.json` 的 `version`（`X.Y.Z`）是发布版本唯一来源；发布时同步更新 `server.mjs` 的 `VERSION`、`index.html` 默认版本、`SKILL.md`、`README.md`、`README.en.md`、`SECURITY.md`、`RELEASE_MANIFEST.md` 与 `CHANGELOG.md` 的版本段落，`npm run hygiene` 会校验一致，`npm run pack` 自动按版本生成 `trace-pane-skill-V<version>.zip`。未发布改动记入 `CHANGELOG.md` 的下一版本草稿；发布时打 `vX.Y.Z` tag 并创建附带 ZIP 的 GitHub Release。当前版本：**V0.2.1**。
 - Use the issue templates in `.github/ISSUE_TEMPLATE/` and the PR checklist in `.github/pull_request_template.md`; redact local usernames, profile directories, and private paths from reports and logs.
 - 维护红线：只服务豆包桌面端；`selftest.mjs` 的洗净/隐私/长数字 ID/编辑器名守卫必须通过；临时文件与截图只能放系统临时目录并在 `finally` 清理，不得留在 `%TEMP%` 或工作区。
 

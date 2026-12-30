@@ -2,6 +2,17 @@
 
 版本号按「主.次.修订」正常递增（不再固定为 V0.1）；`package.json` 的 `version` 是发布版本唯一来源，发布时同步运行版本、UI、文档与打包文件名（`npm run hygiene` 校验一致性）。
 
+## V0.2.1 — 2026-12-31
+
+重启可靠性加固（针对「停止后服务仍存活 / 强杀截断请求 / 重启等待偏慢」三个卡点）：
+
+### 修复与稳定性
+
+- **优雅退出**：`server.mjs` 新增本机 `POST /api/shutdown`（与其它写接口同一层门禁：仅回环 `Host`、同源 `Origin/Referer`、`X-Trace-Pane: 1` + `Content-Type: application/json`）：先返回 `{ ok: true, pid, shuttingDown: true }`，再落盘 `state/` 与缓存守卫状态、关闭监听与连接、清理 `run\server.port` 与 `run\server.pid` 并以退出码 0 结束（400ms 兜底）。`SIGINT` / `SIGTERM` 同样改走优雅退出。`stop.ps1` 先请求该接口并等待进程退出（约 0.3~0.5 秒），超时才回退 `Stop-Process -Force`；只有确认进程退出后才删除 run 文件。
+- **PID 自登记与停止兜底**：`run\server.pid` 改由 `server.mjs` 监听成功后自行写入（临时文件 + 替换）并在退出时按 PID 匹配清理，不再依赖 `launch.ps1` 写入；因此无论通过 `launch.ps1`、`npm start` 还是 `node server.mjs` 启动，`stop.ps1` 都能定位并停止。`stop.ps1` 在 `run\server.pid` 缺失或过期时改用 `/api/health` 返回的 `pid`（并校验命令行指向本目录 `server.mjs`，防 PID 复用误杀），仍找不到本目录实例才输出 `MONITOR_NOT_RUNNING`。
+- **启动探测提速**：`launch.ps1` 健康检查轮询间隔由 200ms 缩短为 50ms（上限仍为 8 秒），健康探测与 `stop.ps1` 的本机 HTTP 请求改用轻量 .NET `WebRequest`（跳过 PowerShell 模块加载与代理探测），Node 版本探测改为读取一次版本字符串后本地解析主版本号。本机实测：完整重启（`stop.ps1` → `launch.ps1` → `/api/health` 就绪）约 1.5~1.8 秒（`stop.ps1` 约 0.15~0.3 秒、`launch.ps1` 约 1.4 秒），已运行检测 `launch.ps1` 约 20ms。
+- **自检**：隔离实例新增断言——`run\server.pid` 自登记且与 `run\server.port` 的 `pid` 一致；`/api/shutdown` 缺 `X-Trace-Pane` 头 403、缺 JSON `Content-Type` 415、跨源 `Origin` 403 且服务不退出；`stop.ps1` 经 `/api/shutdown` 优雅退出（输出 `mode=graceful`、退出码 0、run 文件清理、端口不再响应）。
+
 ## V0.2.0 — 2026-12-31
 
 ### 新增与改进

@@ -1,6 +1,6 @@
 {
   "name": "trace-pane",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-dependency local dashboard for observing Doubao desktop session usage, model metadata, quota logs, and cache hints.",
   "private": true,
   "type": "module",

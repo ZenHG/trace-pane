@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_STARTED_AT = Date.now();
-const VERSION = '0.2.0'; // keep in sync with package.json — verified by hygiene.mjs and pack.mjs
+const VERSION = '0.2.1'; // keep in sync with package.json — verified by hygiene.mjs and pack.mjs
 
 // ---------------------------------------------------------------- config
 let fileConfig = {};
@@ -58,6 +58,7 @@ const STATE_DIR = path.join(__dirname, 'state');
 const STATE_PATH = path.join(STATE_DIR, 'session-metrics.json');
 const RUN_DIR = path.join(__dirname, 'run');
 const PORT_FILE_PATH = path.join(RUN_DIR, 'server.port');
+const PID_FILE_PATH = path.join(RUN_DIR, 'server.pid');
 fs.mkdirSync(STATE_DIR, { recursive: true });
 fs.mkdirSync(RUN_DIR, { recursive: true });
 
@@ -3953,6 +3954,15 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, handlePush(payload));
       return;
     }
+    if (req.method === 'POST' && u.pathname === '/api/shutdown') {
+      // Local graceful stop used by stop.ps1: same write gate as every other POST (Host loopback, same-origin
+      // Origin/Referer, X-Trace-Pane: 1, application/json). Responds first, then flushes state, closes the
+      // server and exits so run/server.port, run/server.pid and the listening socket are released cleanly.
+      await readJsonObjectBody(req);
+      sendJson(res, 200, { ok: true, pid: process.pid, shuttingDown: true });
+      setTimeout(() => gracefulShutdown('api'), 40);
+      return;
+    }
     if (req.method === 'OPTIONS') {
       sendJson(res, 405, { ok: false, error: 'method not allowed' });
       return;
@@ -3992,6 +4002,43 @@ function cleanupPortFile() {
     if (cur?.pid === process.pid) fs.unlinkSync(PORT_FILE_PATH);
   } catch {}
 }
+function writePidFile() {
+  try {
+    const tmpPath = `${PID_FILE_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, String(process.pid) + '\n', 'utf8');
+    try { fs.renameSync(tmpPath, PID_FILE_PATH); }
+    catch { fs.writeFileSync(PID_FILE_PATH, String(process.pid) + '\n', 'utf8'); try { fs.unlinkSync(tmpPath); } catch {} }
+  } catch (e) {
+    console.error('[monitor] failed to write run/server.pid:', e?.message || e);
+  }
+}
+function cleanupPidFile() {
+  try {
+    const cur = parseInt(String(fs.readFileSync(PID_FILE_PATH, 'utf8')).trim(), 10);
+    if (cur === process.pid) fs.unlinkSync(PID_FILE_PATH);
+  } catch {}
+}
+// Graceful exit: flush persisted state, close the listener (and any keep-alive sockets), release run files, exit 0.
+let shutdownStarted = false;
+function gracefulShutdown(reason) {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  try { addEvent('system', `看板收到停止请求（${reason}），正在优雅退出`); } catch {}
+  try { persistState(); } catch {}
+  try { persistCacheWatchState(); } catch {}
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    try { cleanupPortFile(); } catch {}
+    try { cleanupPidFile(); } catch {}
+    process.exit(0);
+  };
+  try { server.close(finish); } catch { finish(); }
+  try { server.closeIdleConnections?.(); } catch {}
+  setTimeout(() => { try { server.closeAllConnections?.(); } catch {} }, 60);
+  setTimeout(finish, 400).unref?.();
+}
 function probeExistingMonitor(port) {
   return new Promise((resolve) => {
     const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout: 500 }, (res) => {
@@ -4009,7 +4056,7 @@ function probeExistingMonitor(port) {
     req.on('error', () => resolve(null));
   });
 }
-process.on('exit', cleanupPortFile);
+process.on('exit', () => { try { cleanupPortFile(); } catch {} try { cleanupPidFile(); } catch {} });
 
 let listenIndex = 0;
 let handlingAddrInUse = false;
@@ -4055,9 +4102,10 @@ server.on('error', (err) => {
 });
 server.on('listening', () => {
   writePortFile();
+  writePidFile();
   console.log(`[monitor] pid=${process.pid} listening http://127.0.0.1:${PORT} version=${VERSION}`);
   startApp();
 });
 server.listen(PORT, '127.0.0.1');
-process.on('SIGINT', () => process.exit(0));
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

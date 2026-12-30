@@ -30,9 +30,24 @@ $portFile = Join-Path $dir 'run\server.port'
 
 function Test-MonitorHealth([int]$p) {
   if ($p -le 0 -or $p -gt 65535) { return $false }
+  # Lightweight .NET WebRequest: ~5ms per probe (no module autoload / proxy lookup), polled every 50ms below.
   try {
-    $r = Invoke-RestMethod -Uri "http://127.0.0.1:$p/api/health" -TimeoutSec 1
-    return ($r.ok -eq $true -and $r.service -eq 'trace-pane')
+    $req = [System.Net.WebRequest]::Create("http://127.0.0.1:$p/api/health")
+    $req.Method = 'GET'
+    $req.Timeout = 500
+    $req.ReadWriteTimeout = 500
+    $req.Proxy = $null
+    $req.KeepAlive = $false
+    $resp = $req.GetResponse()
+    try {
+      $code = [int]$resp.StatusCode
+      $rd = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+      $txt = $rd.ReadToEnd()
+      $rd.Close()
+    } finally { $resp.Close() }
+    if ($code -ne 200 -or -not $txt) { return $false }
+    $j = $txt | ConvertFrom-Json
+    return ($j.ok -eq $true -and $j.service -eq 'trace-pane')
   } catch { return $false }
 }
 
@@ -68,9 +83,11 @@ if (-not $node -or -not (Test-Path -LiteralPath $node)) {
   }
 }
 if (-not $node -or -not (Test-Path -LiteralPath $node)) { throw 'NODE_NOT_FOUND：未找到 Node.js（需要 18 及以上）。请从 https://nodejs.org/ 安装 LTS 后重试，或设置 NODE_EXE 指向 node.exe 的完整路径。' }
+$nodeVer = ''
+try { $nodeVer = [string](& $node -p "process.versions.node" 2>$null) } catch { $nodeVer = '' }
 $nodeMajor = 0
-try { $nodeMajor = [int](& $node -p "process.versions.node.split('.')[0]" 2>$null) } catch { $nodeMajor = 0 }
-if ($nodeMajor -lt 18) { throw "NODE_VERSION_TOO_OLD：当前 Node.js 版本过低（$(& $node -v)），需要 18 及以上。请升级 Node.js 或设置 NODE_EXE。" }
+if ($nodeVer -match '^\s*(\d+)') { $nodeMajor = [int]$Matches[1] }
+if ($nodeMajor -lt 18) { throw "NODE_VERSION_TOO_OLD：当前 Node.js 版本过低（$nodeVer），需要 18 及以上。请升级 Node.js 或设置 NODE_EXE。" }
 $server = Join-Path $dir 'server.mjs'
 if (-not (Test-Path -LiteralPath $server)) { throw "server.mjs not found: $server" }
 New-Item -ItemType Directory -Force -Path (Join-Path $dir 'logs'), (Join-Path $dir 'run'), (Join-Path $dir 'state') | Out-Null
@@ -82,8 +99,8 @@ $argLine = '"' + $server + '"'
 $p = Start-Process -FilePath $node -ArgumentList $argLine -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
 Set-Content -LiteralPath (Join-Path $dir 'run\server.pid') -Value $p.Id -Encoding ASCII
 
-for ($i = 0; $i -lt 40; $i++) {
-  Start-Sleep -Milliseconds 200
+for ($i = 0; $i -lt 160; $i++) {
+  Start-Sleep -Milliseconds 50
   if ($p.HasExited) { break }
   $candidate = $port
   if (Test-Path -LiteralPath $portFile) {

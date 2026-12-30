@@ -1258,6 +1258,7 @@ try {
   fs.copyFileSync(path.join(__dirname, 'report.mjs'), path.join(tmp, 'report.mjs'));
   fs.copyFileSync(path.join(__dirname, 'models.json'), path.join(tmp, 'models.json'));
   fs.copyFileSync(path.join(__dirname, 'index.html'), path.join(tmp, 'index.html'));
+  fs.copyFileSync(path.join(__dirname, 'stop.ps1'), path.join(tmp, 'stop.ps1'));
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
   const port = await getFreePort();
   cfg.port = port;
@@ -1994,6 +1995,46 @@ try {
       hopped?.sessions?.followId === CID2 && pin4c?.doubao?.session?.id === CID4 && pin4c?.doubao?.lineCount === 3 &&
       tps2 > tps1 && pin4c?.doubao?.stepHistory?.length <= 30,
       `hop=${hopped?.sessions?.followId} sid=${pin4c?.doubao?.session?.id} lineCount=${pin4c?.doubao?.lineCount} steps=${tps1}→${tps2} lastStep=${JSON.stringify(pin4c?.doubao?.lastStep || null)}`);
+
+    // --- V0.2.1 restart hardening: pid self-registration, gated POST /api/shutdown, graceful stop.ps1 ---
+    const pidFileA = path.join(tmp, 'run', 'server.pid');
+    const portFileA = path.join(tmp, 'run', 'server.port');
+    const pidTxtA = fs.existsSync(pidFileA) ? fs.readFileSync(pidFileA, 'utf8').trim() : '';
+    let portJsonA = {};
+    try { portJsonA = JSON.parse(fs.readFileSync(portFileA, 'utf8')); } catch {}
+    check('run/server.pid 自登记：server.mjs 启动即写入自身 PID，与 run/server.port 的 pid 一致（不依赖 launch.ps1）',
+      pidTxtA === String(child.pid) && Number(portJsonA.pid) === child.pid,
+      `server.pid=${pidTxtA} port.pid=${portJsonA.pid} child=${child.pid}`);
+
+    const sdNoHdr = await fetchJson(`${tBase}/api/shutdown`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const sdNoCt = await fetchJson(`${tBase}/api/shutdown`, { method: 'POST', headers: { 'X-Trace-Pane': '1' }, body: '{}' });
+    const sdBadOrigin = await fetchJson(`${tBase}/api/shutdown`, { method: 'POST', headers: { ...POST_HEADERS, Origin: 'http://evil.example' }, body: '{}' });
+    check('POST /api/shutdown 走现有写入门禁：缺 X-Trace-Pane 头 403、缺 JSON Content-Type 415、跨源 Origin 403（且服务未退出）',
+      sdNoHdr.status === 403 && sdNoCt.status === 415 && sdBadOrigin.status === 403 && child.exitCode === null,
+      `noHdr=${sdNoHdr.status} noCt=${sdNoCt.status} badOrigin=${sdBadOrigin.status} exitCode=${child.exitCode}`);
+
+    let sdExited = false;
+    let sdExitCode = null;
+    child.once('exit', (code) => { sdExited = true; sdExitCode = code; });
+    const psStopExe = process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '';
+    let stopOut = '', stopCode = -1, stopRan = false, directSd = null;
+    if (psStopExe && fs.existsSync(psStopExe)) {
+      stopRan = true;
+      const sr = spawnSync(psStopExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(tmp, 'stop.ps1')], { encoding: 'utf8', timeout: 15000 });
+      stopOut = String(sr.stdout || '') + String(sr.stderr || '');
+      stopCode = sr.status;
+    } else {
+      directSd = await postJson(`${tBase}/api/shutdown`, {});
+    }
+    for (let i = 0; i < 80 && !sdExited; i++) await sleep(50);
+    const sdRunClean = !fs.existsSync(pidFileA) && !fs.existsSync(portFileA);
+    let sdHealthCode = 0;
+    try { const r = await fetch(`${tBase}/api/health`, { signal: AbortSignal.timeout(500) }); sdHealthCode = r.status; } catch {}
+    const stopViaPsOk = !stopRan || (stopCode === 0 && new RegExp(`MONITOR_STOPPED pid=${child.pid}(?:\\s|$)`).test(stopOut) && /mode=graceful/.test(stopOut));
+    const directOk = !directSd || (directSd.status === 200 && directSd.json?.shuttingDown === true && directSd.json?.pid === child.pid);
+    check('stop.ps1 通过 /api/shutdown 优雅退出（POST 200 → 进程自行退出 0 → run 文件清理），不再依赖强杀',
+      stopViaPsOk && directOk && sdExited && sdExitCode === 0 && sdRunClean && sdHealthCode === 0,
+      `psRan=${stopRan} stopExit=${stopCode} out=${shortText(stopOut.trim(), 70)} exited=${sdExited}/${sdExitCode} runClean=${sdRunClean} health=${sdHealthCode}`);
   }
 } catch (e) {
   check('隔离实例 A 测试执行', false, String(e?.stack || e));

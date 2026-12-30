@@ -7,7 +7,7 @@ metadata:
   icon: ./assets/icon.png
 ---
 
-# 会话轨迹窗（Trace Pane · V0.2.0）
+# 会话轨迹窗（Trace Pane · V0.2.1）
 
 独立第三方本地工具，适配豆包桌面端；**非官方产品，与字节跳动及豆包官方无关联，未获官方授权或认可**。产品名与仓库名保持中性，不使用豆包/Doubao 作为产品名、仓库名或 LOGO/图标；“豆包”仅用于客观说明兼容的桌面端对象与本地数据来源。
 
@@ -49,7 +49,7 @@ if (-not $mon) {
 if (-not $mon) { throw '未定位到会话轨迹窗目录：请把完整技能包（含 SKILL.md 与 launch.ps1，来自 Releases 的 ZIP 或仓库 dist\trace-pane）解压到任意盘符目录（例如 D:\Tools\trace-pane 或 %USERPROFILE%\trace-pane），再设置 TRACE_PANE_HOME 或把 $mon 设为该目录' }
 ```
 
-> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.2.0.zip` 解压到任意盘符的独立目录（例如 `D:\Tools\trace-pane`，不要求 C 盘），再设置用户环境变量 `TRACE_PANE_HOME` 指向该目录（如 `[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，新开终端/重启豆包后生效）。
+> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.2.1.zip` 解压到任意盘符的独立目录（例如 `D:\Tools\trace-pane`，不要求 C 盘），再设置用户环境变量 `TRACE_PANE_HOME` 指向该目录（如 `[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，新开终端/重启豆包后生效）。
 
 ## 首次使用（Agent 检查顺序）
 
@@ -82,7 +82,8 @@ node "$mon\selftest.mjs"
 
 - **为什么不能套 `powershell -File`**：在 Agent 工具中，`powershell.exe`（Windows PowerShell 5.1）用 `Start-Process` 启动的 Node 会继承工具的 stdout/stderr 管道；即使 `launch.ps1` 已输出 `MONITOR_STARTED` 并退出，工具仍会等管道关闭而一直卡住。直接在 pwsh 7 里 `&` 调用无此问题。普通用户终端里 `powershell -NoProfile -ExecutionPolicy Bypass -File .\launch.ps1` 仍可正常使用。
 - `launch.ps1` 成功输出 `MONITOR_STARTED http://127.0.0.1:<实际端口> pid=<pid>`；若已有本工具实例则输出 `MONITOR_ALREADY_RUNNING http://127.0.0.1:<实际端口>`。默认端口 47831 被占用时默认快速失败并写 `logs\server.err.log`；在 `config.json` 设 `portAutoIncrement: true`（或 `TRACE_PANE_PORT_AUTO=1`）可让 `server.mjs` 有界顺延并写 `run\server.port`，`launch.ps1` / `report.mjs` 会自动发现实际端口。可选手动设置 `TRACE_PANE_PORT` 覆盖端口；自动探测 node（可用 `NODE_EXE` 覆盖）。
-- 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`。
+- 只改 `index.html` 无需重启，刷新页面即可；改 `server.mjs` / `config.json` 需 `stop.ps1` + `launch.ps1`（整轮约 1.5~2 秒）。
+- `stop.ps1` 优先向本机 `POST /api/shutdown` 请求优雅退出（先落盘状态，再关闭监听并清理 `run\server.pid` / `run\server.port`，退出码 0），超时才回退 `Stop-Process -Force`；`run\server.pid` 由 `server.mjs` 启动时自写，缺失或过期时 `stop.ps1` 会用 `/api/health` 的 PID（校验命令行指向本目录 `server.mjs`）兜底。
 - `selftest.mjs` 只读生产服务，并用三个隔离临时实例（目录/日志/轨迹夹具、真实启动器 IndexedDB 副本、端口占用与自动顺延/端口发现）测试去重、增量、目录保鲜与失败降级、上下文重建、模型切换、推送、自动保温、摘要、安全/隐私回归、无头 DOM 与 CDP 真实点击（含 `index.html` 热重载、`fs.watch` 目录失效、按卡 DOM 复用与偏好键迁移）；隔离目录全部在系统临时目录 `trace-pane-*` 并在 `finally` 删除。CI 仅运行离线 `check`/`hygiene`，自检需在本机 Windows 环境执行。
 
 ## 四个分类（全部可点击开合）
@@ -109,7 +110,8 @@ node "$mon\selftest.mjs"
 
 ## HTTP 接口速查
 
-- `GET /api/health`（`version: "0.2.0"`、PID、运行时长、`rssMB/heapUsedMB/gzip`；不返回路径）
+- `GET /api/health`（`version: "0.2.1"`、PID、运行时长、`rssMB/heapUsedMB/gzip`；不返回路径）
+- `POST /api/shutdown`（本机优雅退出：先返回 `{ ok: true, pid, shuttingDown: true }`，随后落盘状态、关闭监听并清理 `run\server.pid` / `run\server.port`；仅供 `stop.ps1` 调用，同受写接口门禁保护）
 - `GET /api/modules`、`GET /api/snapshot`（基础快照）、`GET /api/snapshot?modules=models|project|system`（按需组合）、`GET /api/snapshot?session=<id>`（固定会话，可叠加 `modules`）
 - `GET /api/sessions`（最近 24 个会话列表、`selectedId/followId/missingId`）、`GET /api/handoff?session=<id>`（指定会话的进度摘要）
 - `POST /api/catalog/refresh`（body `{"force":true}`）
