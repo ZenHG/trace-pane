@@ -7,7 +7,7 @@ metadata:
   icon: ./assets/icon.png
 ---
 
-# 会话轨迹窗（Trace Pane · V0.1.1）
+# 会话轨迹窗（Trace Pane · V0.2.0）
 
 独立第三方本地工具，适配豆包桌面端；**非官方产品，与字节跳动及豆包官方无关联，未获官方授权或认可**。产品名与仓库名保持中性，不使用豆包/Doubao 作为产品名、仓库名或 LOGO/图标；“豆包”仅用于客观说明兼容的桌面端对象与本地数据来源。
 
@@ -49,7 +49,7 @@ if (-not $mon) {
 if (-not $mon) { throw '未定位到会话轨迹窗目录：请把完整技能包（含 SKILL.md 与 launch.ps1，来自 Releases 的 ZIP 或仓库 dist\trace-pane）解压到任意盘符目录（例如 D:\Tools\trace-pane 或 %USERPROFILE%\trace-pane），再设置 TRACE_PANE_HOME 或把 $mon 设为该目录' }
 ```
 
-> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.1.1.zip` 解压到任意盘符的独立目录（例如 `D:\Tools\trace-pane`，不要求 C 盘），再设置用户环境变量 `TRACE_PANE_HOME` 指向该目录（如 `[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，新开终端/重启豆包后生效）。
+> 若 `.user_skills\trace-pane` 里只有 `SKILL.md` 而没有 `launch.ps1`，说明只复制了技能入口：请从 Releases 下载 `trace-pane-skill-V0.2.0.zip` 解压到任意盘符的独立目录（例如 `D:\Tools\trace-pane`，不要求 C 盘），再设置用户环境变量 `TRACE_PANE_HOME` 指向该目录（如 `[Environment]::SetEnvironmentVariable('TRACE_PANE_HOME','D:\Tools\trace-pane','User')`，新开终端/重启豆包后生效）。
 
 ## 首次使用（Agent 检查顺序）
 
@@ -109,7 +109,7 @@ node "$mon\selftest.mjs"
 
 ## HTTP 接口速查
 
-- `GET /api/health`（`version: "0.1.1"`、PID、运行时长、`rssMB/heapUsedMB/gzip`；不返回路径）
+- `GET /api/health`（`version: "0.2.0"`、PID、运行时长、`rssMB/heapUsedMB/gzip`；不返回路径）
 - `GET /api/modules`、`GET /api/snapshot`（基础快照）、`GET /api/snapshot?modules=models|project|system`（按需组合）、`GET /api/snapshot?session=<id>`（固定会话，可叠加 `modules`）
 - `GET /api/sessions`（最近 24 个会话列表、`selectedId/followId/missingId`）、`GET /api/handoff?session=<id>`（指定会话的进度摘要）
 - `POST /api/catalog/refresh`（body `{"force":true}`）

@@ -359,9 +359,9 @@ check('默认快照不读取硬件 / 工程 / 模型目录', bare.status === 200
 }
 check('默认快照携带热缓存、思考强度、真实额度消耗、当前上下文用量、发送记录采样（前端日志）与辅助估算',
   !!snap.cacheWatch && !!snap.doubao?.effort && !!snap.doubao?.usage && !!snap.doubao?.context && !!snap.doubao?.realSample && !!snap.doubao?.quota);
-check('首卡口径尾注与新语义一致：双轨口径（聊天 IndexedDB 真值优先、不可用标本地不可读）、不再出现「100% 截平 / 估算触顶 / capped / 截断 / 压缩」旧口径',
+check('首卡口径尾注与新语义一致：双轨口径（多宿主 IndexedDB 真值优先、不可用标本地不可读）、不再出现「100% 截平 / 估算触顶 / capped / 截断 / 压缩」旧口径',
   typeof snap.doubao?.note === 'string' && /估算超窗/.test(snap.doubao.note) &&
-  /双轨口径/.test(snap.doubao.note) && /ext\.context_window_usage/.test(snap.doubao.note) && /聊天 IndexedDB/.test(snap.doubao.note) &&
+  /双轨口径/.test(snap.doubao.note) && /ext\.context_window_usage/.test(snap.doubao.note) && /多宿主 IndexedDB/.test(snap.doubao.note) &&
   !/首页前端内存|仅在聊天页前端内存/.test(snap.doubao.note) && !/100% 截平|估算触顶|capped|truncat|compacted|封顶/i.test(snap.doubao.note),
   (snap.doubao?.note || '').slice(0, 80) + '…');
 
@@ -530,7 +530,7 @@ const truthOkSlot = truthOn
 const ctxRouteWinSrc = rs.route && (rs.route.windowSource === 'billing' || rs.route.windowSource === 'sent');
 const ctxWinExpect = ctxRouteWinSrc ? rs.route.effectiveCatalogWindow : (dm.catalog ? dm.catalog.window : null);
 const ctxModelExpect = ctxRouteWinSrc ? (rs.route.windowModelKey || dm.key) : dm.key;
-check('当前上下文用量：双轨口径（真值可用时实读聊天 IndexedDB 的 ext.context_window_usage，缺失时标本地不可读）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
+check('当前上下文用量：双轨口径（真值可用时实读多宿主 IndexedDB 的 ext.context_window_usage，缺失时标本地不可读）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
   ctx.estimated === true && ctx.available === true && ctx.windowKnown === true && ctx.matched === true &&
   ctx.windowTokens === ctxWinExpect && ctx.modelKey === ctxModelExpect && ctx.selectedModelKey === dm.key &&
   ctx.selectedMatched === !!dm.catalog && ctx.routeDetected === ctxRouteWinSrc &&
@@ -738,7 +738,7 @@ if (fs.existsSync(CHROME)) {
   const footHtml = fStart >= 0 ? dom.slice(fStart, dom.indexOf('</footer>', fStart) + 9) : '';
   check('footer 不暴露本机私有仓库路径（显示「本机回环只读」+ 版本/更新时间 + 非官方声明）',
     footHtml.includes('本机回环只读') && footHtml.includes('非官方独立工具') && footHtml.includes('与字节跳动 / 豆包无关联、未获官方授权或认可') &&
-    /V0\.1/.test(footHtml.replace(/<[^>]+>/g, '')) && !PRIVACY_RE.test(footHtml) && !/[A-Za-z]:\\/.test(footHtml) && !/\brepo\b/i.test(footHtml),
+    footHtml.replace(/<[^>]+>/g, '').includes(EXPECTED_DISPLAY_VERSION) && !PRIVACY_RE.test(footHtml) && !/[A-Za-z]:\\/.test(footHtml) && !/\brepo\b/i.test(footHtml),
     shortText(footHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 100));
   const headEnd = doubaoHtml.indexOf('class="cat-body"');
   const doubaoHead = headEnd > 0 ? doubaoHtml.slice(0, headEnd) : '';
@@ -1122,7 +1122,7 @@ if (fs.existsSync(CHROME)) {
     await sleep(3300);
     const freezeState = JSON.parse(await ev(`JSON.stringify({ticks:window.__freezeTicks,comp:document.querySelector('#cat-doubao .comp-card').__probe===1,quota:document.querySelector('#cat-doubao .quota-card').__probe===1,trend:document.querySelector('#cat-doubao .trend-stack').__probe===1,heroOpen:!!(document.querySelector('#cat-doubao details.hero-more')||{}).open,foot:(document.querySelector('#foot')||{}).textContent||''})`) || '{}');
     check('渲染优化：合成冻结快照跨 2 次轮询，未变化的上下文构成 / 额度 / 趋势卡保留同一 DOM 节点（按卡 diff，不整栏 innerHTML 重建），details 折叠状态保持',
-      realReloaded && freezeLoaded && freezeMarked === 'ok' && freezeState.ticks >= 2 && freezeState.comp && freezeState.quota && freezeState.trend && freezeState.heroOpen && /V0\.1/.test(freezeState.foot || ''),
+      realReloaded && freezeLoaded && freezeMarked === 'ok' && freezeState.ticks >= 2 && freezeState.comp && freezeState.quota && freezeState.trend && freezeState.heroOpen && (freezeState.foot || '').includes(EXPECTED_DISPLAY_VERSION),
       `ticks=${freezeState.ticks} comp=${freezeState.comp} quota=${freezeState.quota} trend=${freezeState.trend} heroOpen=${freezeState.heroOpen}`);
     await ev(`try{localStorage.removeItem('__selftest_freeze')}catch(e){} 'ok'`);
     if (freezeInject && freezeInject.identifier) { try { await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: freezeInject.identifier }); } catch {} }
@@ -1305,6 +1305,15 @@ try {
   writeIdbWal(path.join(ctxChatDir, '000001.log'), 9000, idbCtxVal({
     'task-chat': { receivedMessages: { '7001': { conversationId: 'fixture-conv-CTX', sessionId: 'uuid-chat-1', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3000, messages: 20000, skills: 1000, tools: 20000, total_window_size: 300000 }) } } } } },
   }));
+  // 同宿主同一条消息被流式/压缩覆盖：先写入大值（seq 9000），后写入小值（seq 9010）——必须取最新写入，不能被旧的大值占位
+  fs.writeFileSync(path.join(ctxChatDir, '000009.log'), buildLsWal([
+    { seq: 9000, type: 1, userKey: Buffer.from('idb-key-rb-9000'), value: idbCtxVal({
+      'task-rb': { receivedMessages: { '8001': { conversationId: 'fixture-conv-RB', sessionId: 'uuid-rb', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3000, messages: 20000, skills: 1000, tools: 176000, total_window_size: 300000 }) } } } } },
+    }) },
+    { seq: 9010, type: 1, userKey: Buffer.from('idb-key-rb-9010'), value: idbCtxVal({
+      'task-rb': { receivedMessages: { '8001': { conversationId: 'fixture-conv-RB', sessionId: 'uuid-rb', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3000, messages: 20000, skills: 1000, tools: 21000, total_window_size: 300000 }) } } } } },
+    }) },
+  ]));
   writeIdbWal(path.join(ctxLauncherDir, '000001.log'), 50, idbCtxVal({
     'task-launcher-old': { receivedMessages: { '7002': { conversationId: 'fixture-conv-CTX', sessionId: 'uuid-launcher-a', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3749, messages: 8454, skills: 477, tools: 200000, total_window_size: 300000 }) } } } } },
     'task-launcher-new': { receivedMessages: { '7003': { conversationId: 'fixture-conv-CTX', sessionId: 'uuid-launcher-b', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3749, messages: 8454, skills: 477, tools: 114300, total_window_size: 300000 }) } } } } },
@@ -1883,6 +1892,22 @@ try {
     check('上下文真值隔离与诚实回退：其它会话缓存不串入无真值会话，缺失时 available=false 且数值全 null',
       ctxMissOther?.available === false && ctxMissOther.usedTokens === null && ctxMissOther.windowTokens === null && ctxMissOther.field === 'ext.context_window_usage',
       `CID3 truth avail=${ctxMissOther?.available} used=${ctxMissOther?.usedTokens}`);
+
+    // Same-host, same-message rollback: a later write with a SMALLER usedTokens must win (latest LevelDB seq), not the older larger value
+    const CID_RB = 'fixture-conv-RB';
+    const trajRb = path.join(sessionsRoot, CID_RB, 'agents', 'selftest', 'system', 'trajectory.jsonl');
+    fs.mkdirSync(path.dirname(trajRb), { recursive: true });
+    fs.writeFileSync(trajRb, JSON.stringify({ role: 'user', content: 'ctx rollback session' }) + '\n');
+    let ctxRb = null;
+    for (let i = 0; i < 20; i++) {
+      ctxRb = (await fetchJson(`${tBase}/api/snapshot?session=${encodeURIComponent(CID_RB)}&modules=doubao`)).json?.doubao?.context?.truth || null;
+      if (ctxRb?.available) break;
+      await sleep(300);
+    }
+    check('上下文真值同消息回落：同宿主同一条消息后写入更小的 usedTokens（压缩/覆盖，seq 更大）时取最新写入，不被旧大值占位',
+      ctxRb?.available === true && ctxRb.usedTokens === 45000 && ctxRb.windowTokens === 300000 && ctxRb.parts?.tools === 21000 &&
+      /chrome_doubao-chat_0/.test(ctxRb.dbName || '') && near(ctxRb.pct, 45000 / 300000, 1e-9),
+      `avail=${ctxRb?.available} used=${ctxRb?.usedTokens} tools=${ctxRb?.parts?.tools} db=${ctxRb?.dbName}`);
 
     // ---- multi-session: independent states, ?session= pinned panels, preserved tps sampling across switches
     const CID4 = 'fixture-conv-D';

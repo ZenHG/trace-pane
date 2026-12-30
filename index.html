@@ -390,7 +390,7 @@ button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visi
     <div class="brand">
       <div class="logo">窗</div>
       <div>
-        <div class="brand-title">会话轨迹窗 <span class="ver" id="verTag">V0.1.1</span></div>
+        <div class="brand-title">会话轨迹窗 <span class="ver" id="verTag">V0.2.0</span></div>
         <div class="brand-sub" id="hostLine">正在连接本地监控服务…</div>
       </div>
     </div>
@@ -878,7 +878,7 @@ function modelConfigText(m) {
       if (truthOk) {
         numHtml = esc(fmtTok1(used)) + '<span class="ctx-den"> / ' + esc(fmtTok1(winW)) + (pct != null ? ' · ' + fmtPct(pct, 1) : '') + '</span>';
         barW = clamp01(pct) * 100;
-        numTitle = '豆包消息真值上下文用量（来自聊天 IndexedDB 缓存 ' + (ctx.truth.field || '消息字段') + '）' +
+        numTitle = '豆包消息真值上下文用量（来自多宿主 IndexedDB 消息缓存 ' + (ctx.truth.field || '消息字段') + '）' +
           (ctx.truth.parts && typeof ctx.truth.parts === 'object'
             ? '：' + Object.keys(ctx.truth.parts).map(function (k) { return k + ' ' + fmtTok1(ctx.truth.parts[k]); }).join(' · ')
             : '');
@@ -946,7 +946,7 @@ function modelConfigText(m) {
   function remainingText(rem) {
     rem = rem || {};
     if (!rem.available) {
-      return { ok: false, txt: (rem.label || '剩余额度待实读'), title: rem.note || '', explain: (rem.label || '剩余额度待实读') };
+      return { ok: false, txt: (rem.label || '剩余额度 · 尚未读到'), title: rem.note || '', explain: (rem.label || '剩余额度 · 尚未读到') };
     }
     var exact = rem.exact === true || rem.estimated !== true;
     var total = fmtPts(rem.totalRemaining), plan = fmtPts(rem.planRemaining), gift = fmtPts(rem.giftRemaining);
@@ -960,7 +960,7 @@ function modelConfigText(m) {
   }
   function remainingTileHtml(rem) {
     var r = remainingText(rem);
-    if (!r.ok) return '<div class="tile-rem" title="' + esc(r.title) + '"><span class="rt">剩余</span><span class="rm off">待实读 · 豆包头像菜单 → 可用额度</span></div>';
+    if (!r.ok) return '<div class="tile-rem" title="' + esc(r.title) + '"><span class="rt">剩余</span><span class="rm off">尚未读到 · 豆包头像菜单 → 可用额度</span></div>';
     return '<div class="tile-rem" title="' + esc(r.title) + '"><span class="rt">剩余</span><span class="rv">' + esc(r.total) + '</span>' +
       '<span class="rm plan">套餐 ' + esc(r.plan) + '</span><span class="rm gift">赠送 ' + esc(r.gift) + '</span>' +
       '<span class="rm ' + (r.exact ? 'ok' : 'est') + '">' + esc(r.suffix) + '</span></div>';
@@ -1073,7 +1073,7 @@ function modelConfigText(m) {
           row('轨迹', d.ok ? ((d.idleSec != null ? esc(d.idleSec) + 's 前活动 · ' : '') + (totals.assistantSteps || 0) + ' 步 / ' + (d.lineCount != null ? esc(d.lineCount) : '—') + ' 行轨迹 · 输出估算 ≈ ' + fmtNum(totals.tokensEst || 0) + ' tok · 平均 ' + (d.tpsAvg != null ? Number(d.tpsAvg).toFixed(1) : '—') + ' tok/s') : '尚未连接豆包会话轨迹') +
           row('上下文重建', ctxEvents) +
         '</div>' +
-        '<div class="note">' + esc(ctx.note || '') + '<br>估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断。<br>模型、思考强度、发送记录采样（前端日志）与前端口径消费为豆包本地实读；发送记录采样仅代表豆包前端发送记录，不等同服务端实际推理模型；TTFT 优先取豆包前端日志 e2e_message_trace（实读），无样本时回退本地估算；当前上下文用量优先实读聊天 IndexedDB 消息缓存中的 ext.context_window_usage（缺失时由本地重建估算兜底）、速率、热缓存为本地估算，均非服务端统计。</div>' +
+        '<div class="note">' + esc(ctx.note || '') + '<br>估算超过窗口后从最近用户轮重新累计（估算起点前移），不代表豆包真实压缩/截断。<br>模型、思考强度、发送记录采样（前端日志）与前端口径消费为豆包本地实读；发送记录采样仅代表豆包前端发送记录，不等同服务端实际推理模型；TTFT 优先取豆包前端日志 e2e_message_trace（实读），无样本时回退本地估算；当前上下文用量优先实读多宿主 IndexedDB（聊天 / 技能启动器 / 文本选取）消息缓存中的 ext.context_window_usage（缺失时由本地重建估算兜底）、速率、热缓存为本地估算，均非服务端统计。</div>' +
       '</details>' +
     '</section>';
   }
@@ -1306,7 +1306,7 @@ function pkgChips(packages, free) {
     var rem = remainingText(u.remaining);
     var remSideBadge = rem.ok
       ? '<span class="badge ' + (rem.exact ? 'good' : 'amber') + '" title="' + esc(rem.title) + '">剩余 ' + esc(rem.total) + ' 点 · 套餐 ' + esc(rem.plan) + ' / 赠送 ' + esc(rem.gift) + ' · ' + esc(rem.suffix) + '</span>'
-      : '<span class="badge muted" title="' + esc(rem.title) + '">剩余额度 · 待实读</span>';
+      : '<span class="badge muted" title="' + esc(rem.title) + '">剩余额度 · 尚未读到</span>';
     var T = u.typeLabels || {};
     // 消耗文案里 fullText 通常已写「…调用模型X」——只在正文没提到该模型时才追加「· 模型 X」，避免重复列同一模型名。
     var modelTailHtml = function (fullText, names, keys) {
@@ -1627,7 +1627,7 @@ function doubaoBodyParts(snap) {
     var snap = state.snap; if (!snap) return;
     renderSessionBar(snap);
     var verEl = $('#verTag');
-    var verTxt = 'V' + String(snap.server.version || '0.1.1');
+    var verTxt = 'V' + String(snap.server.version || '0.2.0');
     if (verEl.textContent !== verTxt) verEl.textContent = verTxt;
     var hostEl = $('#hostLine');
     var hostTxt = snap.system

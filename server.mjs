@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_STARTED_AT = Date.now();
-const VERSION = '0.1.1'; // keep in sync with package.json — verified by hygiene.mjs and pack.mjs
+const VERSION = '0.2.0'; // keep in sync with package.json — verified by hygiene.mjs and pack.mjs
 
 // ---------------------------------------------------------------- config
 let fileConfig = {};
@@ -1936,8 +1936,12 @@ function compareContextRank(a, b) {
     if (ra !== rb) return ra > rb ? 1 : -1;
   } catch {}
   if (a.messageTime != null && b.messageTime != null && a.messageTime !== b.messageTime) return a.messageTime > b.messageTime ? 1 : -1;
-  if (a.usedTokens !== b.usedTokens) return a.usedTokens > b.usedTokens ? 1 : -1;
-  return (a.seq || 0) >= (b.seq || 0) ? 1 : -1;
+  // 同一条消息会被流式/压缩更新覆盖写入：同一宿主内以最新 LevelDB seq 为准，
+  // 不能按 usedTokens 大小取胜，否则上下文回落（压缩/窗口重置）后旧的大值会永久占位。
+  if ((a.dbName || '') === (b.dbName || '') && (a.seq || 0) !== (b.seq || 0)) return (a.seq || 0) > (b.seq || 0) ? 1 : -1;
+  if ((a.fileMtimeMs || 0) !== (b.fileMtimeMs || 0)) return (a.fileMtimeMs || 0) > (b.fileMtimeMs || 0) ? 1 : -1;
+  if ((a.seq || 0) !== (b.seq || 0)) return (a.seq || 0) > (b.seq || 0) ? 1 : -1;
+  return (a.usedTokens || 0) >= (b.usedTokens || 0) ? 1 : -1;
 }
 // Decode only SSV values >= 2KB: the mainTaskDataMap state record is ~40-60KB, while hundreds of small
 // settings/index records never contain message extensions. Read-only.
@@ -1987,7 +1991,7 @@ function scanChatContextTruth(now) {
               seq: Number(r.seq) || 0, midRankStr: (() => { try { return BigInt(String(mid)).toString(); } catch { return '0'; } })(),
               usedTokens: Math.round(used), windowTokens: Math.round(win), pct: used / win, parts,
               readAt: now, messageTime: Number(ext.create_time) || Number(m.create_time) || Number(m.update_time) || null,
-              dbName: store.dbName, dbLabel: store.label,
+              dbName: store.dbName, dbLabel: store.label, fileMtimeMs: Math.round(f.mtimeMs || 0),
             };
             if (cid) putBest(found, cid, cand);
             if (subSessionId) putBest(found, subSessionId, cand);
@@ -2102,7 +2106,7 @@ function buildContextSnapshot(modelSel, now = Date.now(), route = null, st = cur
     : windowSource === 'route-unknown' ? '实际路由/计费模型未命中模型目录，分母窗口未知（不误用当前所选模型窗口）'
     : '当前所选模型未命中模型目录，窗口未知';
   const noteLead = truth.available
-    ? `双轨口径：豆包「上下文用量」真值已从${truth.sourceLabel || '聊天 IndexedDB 消息缓存'}的消息字段 ext.context_window_usage 实读（主数字；跨聊天 IndexedDB 与技能启动器等宿主缓存合并取最近一条已同步回复的 system_prompt + messages + skills + tools，随豆包同步刷新）；以下为本地重建估算（经验口径，非服务端数值，仅作构成与参考）`
+    ? `双轨口径：豆包「上下文用量」真值已从${truth.sourceLabel || '多宿主 IndexedDB 消息缓存'}的消息字段 ext.context_window_usage 实读（主数字；跨聊天 IndexedDB 与技能启动器等宿主缓存合并取最近一条已同步回复的 system_prompt + messages + skills + tools，随豆包同步刷新）；以下为本地重建估算（经验口径，非服务端数值，仅作构成与参考）`
     : '双轨口径：当前未在豆包聊天 IndexedDB 或技能启动器等宿主消息缓存中读到本会话的 ext.context_window_usage（可能尚未收到已同步回复或缓存已淘汰），以下为本地重建估算（经验口径，非服务端数值）';
   return {
     estimated: true, available,
@@ -2654,7 +2658,7 @@ function buildDoubaoSnapshot(st = currentDefaultState()) {
   return {
     ok: !!st.trackedPath,
     estimated: true,
-    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：优先实读聊天 IndexedDB 消息缓存中的 ext.context_window_usage（system_prompt + messages + skills + tools，缺失时标「本地不可读」并由本地轨迹重建估算兜底）；本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话可见内容构成、token/s 与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；TTFT 首字延迟优先取自豆包前端日志 e2e_message_trace.first_token_receive_elapsed_ms（实读），无样本时回退本地轨迹间隔估算；前端日志不含余额字段（usage.balance 仍标本地不可读），剩余额度改为只读豆包「订阅与额度管理」弹窗实读（套餐 / 赠送，见 usage.remaining，读不到如实标未读到、不估算）',
+    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：优先实读多宿主 IndexedDB（聊天 / 技能启动器 / 文本选取）消息缓存中的 ext.context_window_usage（system_prompt + messages + skills + tools，缺失时标「本地不可读」并由本地轨迹重建估算兜底）；本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话可见内容构成、token/s 与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；TTFT 首字延迟优先取自豆包前端日志 e2e_message_trace.first_token_receive_elapsed_ms（实读），无样本时回退本地轨迹间隔估算；前端日志不含余额字段（usage.balance 仍标本地不可读），剩余额度改为只读豆包「订阅与额度管理」弹窗实读（套餐 / 赠送，见 usage.remaining，读不到如实标未读到、不估算）',
     session: {
       id: st.sessionId || null,
       shortId: st.sessionId ? String(st.sessionId).slice(-6) : null,
@@ -3278,7 +3282,7 @@ async function buildHandoff(st = currentDefaultState()) {
       : `~${ctx.usedTokens} tok · 窗口未知`;
     const ctxResetTxt = ctx.boundaryResets ? ` · 估算起点前移 ${ctx.boundaryResets} 次（本地重建口径，非豆包真实压缩/截断）` : '';
     const truthTxt = ctx.truth?.available
-      ? ` · 豆包「上下文用量」真值（聊天 IndexedDB 消息缓存实读）：${Math.round(ctx.truth.usedTokens / 100) / 10}K/${Math.round(ctx.truth.windowTokens / 1000)}K · ${(ctx.truth.pct * 100).toFixed(1)}%`
+      ? ` · 豆包「上下文用量」真值（${ctx.truth.sourceLabel || '多宿主 IndexedDB 消息缓存'}实读）：${Math.round(ctx.truth.usedTokens / 100) / 10}K/${Math.round(ctx.truth.windowTokens / 1000)}K · ${(ctx.truth.pct * 100).toFixed(1)}%`
       : ' · 豆包「上下文用量」真值：本地不可读';
     lines.push(`- 当前上下文用量（本地轨迹重建估算，非服务端数值）：${ctxUsed} · ${ctxStateTxt}${ctxResetTxt} · 整会话可见内容累计 ~${ctx.totalTokens} tok（仅用于构成分析，不等于当前上下文窗口用量）${truthTxt}${ctx.windowSource && ctx.windowSource !== 'selected' ? ` · 窗口来源：${ctx.windowSourceLabel || ctx.windowSource}` : ''}`);
   }
