@@ -99,6 +99,15 @@ button{font:inherit}
 .tile .k{font-size:10.5px;color:var(--muted);letter-spacing:.09em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile .v{font:700 23px/1.25 var(--mono);margin:5px 0 3px;letter-spacing:-.3px;word-break:break-word}
 .tile .v .vsub{font-size:12px;font-weight:500;color:var(--muted)}
+.tile-rem{display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;margin:1px 0 5px;font:600 12.5px/1.25 var(--mono);color:#e7eefb}
+.tile-rem .rt{font-size:10.5px;font-weight:500;color:var(--muted);letter-spacing:.04em}
+.tile-rem .rv{font-weight:700;color:#f8fafc}
+.tile-rem .rm{font:500 11px/1.2 var(--mono);padding:2px 6px;border-radius:999px;border:1px solid rgba(125,150,190,.22);background:rgba(255,255,255,.03);color:#cbd5e1;white-space:nowrap}
+.tile-rem .rm.plan{color:#a5f3fc;border-color:rgba(103,232,249,.28);background:rgba(103,232,249,.07)}
+.tile-rem .rm.gift{color:#a7f3d0;border-color:rgba(52,211,153,.3);background:rgba(52,211,153,.07)}
+.tile-rem .rm.est{color:#fde68a;border-color:rgba(251,191,36,.3);background:rgba(251,191,36,.07)}
+.tile-rem .rm.ok{color:#a7f3d0;border-color:rgba(52,211,153,.28);background:rgba(52,211,153,.06)}
+.tile-rem .rm.off{color:var(--muted);border-style:dashed}
 .tile .s{font-size:11.5px;color:var(--muted);line-height:1.45}
 
 /* metrics */
@@ -926,10 +935,35 @@ function modelConfigText(m) {
     if (!pick) return { txt: '—', sub: '本会话暂无消耗记录', cls: 'muted' };
     var newerFree = !!(charged && latest && latest.messageId !== charged.messageId && latest.recv >= charged.recv && (latest.free || latest.total === 0));
     if (charged) {
-      return { txt: fmtPts(charged.total), sub: (charged.primaryTypeLabel || '消耗') + ' · 最近计费轮实读' + (newerFree ? ' · 其后 1 轮免费/0 点' : ''), cls: 'good' };
+      var newerModel = newerFree && latest.modelNames && latest.modelNames.length ? '（' + latest.modelNames.join('/') + '）' : '';
+      return { txt: fmtPts(charged.total), sub: (charged.primaryTypeLabel || '消耗') + ' · 最近计费轮实读' + (newerFree ? ' · 其后 1 轮免费/0 点' + newerModel : ''), cls: 'good' };
     }
     if (latest.free) return { txt: '0', sub: (latest.primaryTypeLabel || '免费轮') + ' · 最近一轮实读（本会话暂无计费轮）', cls: 'cyan' };
     return { txt: fmtPts(latest.total), sub: (latest.primaryTypeLabel || '消耗') + ' · 最近一轮实读（本会话暂无计费轮）', cls: 'good' };
+  }
+
+  // 剩余额度（套餐 / 赠送）：服务端只读豆包「订阅与额度管理」弹窗实读基数；弹窗关闭后用其后日志消耗按池扣减（估算）。
+  function remainingText(rem) {
+    rem = rem || {};
+    if (!rem.available) {
+      return { ok: false, txt: (rem.label || '剩余额度待实读'), title: rem.note || '', explain: (rem.label || '剩余额度待实读') };
+    }
+    var exact = rem.exact === true || rem.estimated !== true;
+    var total = fmtPts(rem.totalRemaining), plan = fmtPts(rem.planRemaining), gift = fmtPts(rem.giftRemaining);
+    var at = rem.readAt ? clock(rem.readAt) : '';
+    return {
+      ok: true, exact: exact, total: total, plan: plan, gift: gift,
+      suffix: exact ? '实读' : '估',
+      title: (rem.sourceLabel || '豆包「订阅与额度管理」弹窗') + (at ? ' · ' + at : '') + (rem.note ? '\n' + rem.note : ''),
+      explain: '合计 ' + total + ' 点 = 套餐 ' + plan + ' 点 + 赠送 ' + gift + ' 点' + (exact ? '（豆包弹窗实读 · ' + at + '）' : '（实读基数 ' + at + ' + 其后日志消耗扣减，估算）')
+    };
+  }
+  function remainingTileHtml(rem) {
+    var r = remainingText(rem);
+    if (!r.ok) return '<div class="tile-rem" title="' + esc(r.title) + '"><span class="rt">剩余</span><span class="rm off">待实读 · 豆包头像菜单 → 可用额度</span></div>';
+    return '<div class="tile-rem" title="' + esc(r.title) + '"><span class="rt">剩余</span><span class="rv">' + esc(r.total) + '</span>' +
+      '<span class="rm plan">套餐 ' + esc(r.plan) + '</span><span class="rm gift">赠送 ' + esc(r.gift) + '</span>' +
+      '<span class="rm ' + (r.exact ? 'ok' : 'est') + '">' + esc(r.suffix) + '</span></div>';
   }
 
   function doubaoHero(d, cw) {
@@ -946,8 +980,17 @@ function modelConfigText(m) {
     var live = d.phase === 'generating' || d.phase === 'tool';
     var modelName, badges;
     if (m.available && m.key) {
-      modelName = esc(m.label || m.key) + (rs.available && rs.sameModel && rs.keyVersion ? ' ' + esc(rs.keyVersion) : '');
+      // 版本后缀取自「当前选中的模型」本身（模型键 ../-26MMDD + 菜单标签「NNNN 更新」），不依赖最近一次发送是否同模型，
+      // 所以中途切换模型后首卡标题也不会丢了版本（实读键 1017 与菜单标称 1214 不一致时另给警示徽标）。
+      var selTags = (m.catalog && m.catalog.tags) || [];
+      var selKeyVer = m.keyVersion || (/-\d{2}(\d{2})(\d{2})$/.exec(String(m.key || '')) || []).slice(1).join('') || null;
+      var selDeclVer = m.declaredVersion || ((/(?:^|\s)(\d{4})\s*更新/.exec(selTags.join(' ')) || [])[1] || null);
+      var verBadge = (selDeclVer && selKeyVer && selDeclVer !== selKeyVer)
+        ? '<span class="badge warn" title="豆包模型菜单标签写「' + esc(selTags.join(' · ')) + '」标称 ' + esc(selDeclVer) + ' 更新；本地选中的模型键 ' + esc(m.key) + ' 日期后缀是 ' + esc(selKeyVer) + '（以实际键为准，菜单标签只是展示文案）">菜单标称 ' + esc(selDeclVer) + ' ≠ 键 ' + esc(selKeyVer) + '</span>'
+        : '';
+      modelName = esc(m.label || m.key) + (selKeyVer ? ' ' + esc(selKeyVer) : '');
       badges = '<span class="badge good">实读</span><span class="badge ' + (live ? 'live' : '') + '">' + esc(d.statusText || '等待轨迹') + '</span>' +
+        verBadge +
         (route.detected ? '<span class="badge warn" title="' + esc(route.note || '') + '">检测到模型路由/切换</span>' : '');
     } else {
       modelName = '未读到豆包模型';
@@ -969,7 +1012,9 @@ function modelConfigText(m) {
     if (rs.available) {
       rsTxt = (rs.mismatch
         ? '<span style="color:#fde68a">不一致：菜单标称 ' + esc(rs.declaredVersion || '—') + ' ≠ 采样键后缀 ' + esc(rs.keyVersion || '—') + '</span>'
-        : '一致：标称 ' + esc(rs.declaredVersion || '—') + ' = 采样键后缀 ' + esc(rs.keyVersion || '—')) +
+        : (rs.comparable
+          ? '一致：标称 ' + esc(rs.declaredVersion || '—') + ' = 采样键后缀 ' + esc(rs.keyVersion || '—')
+          : '暂无法对照标称版本（无完整双侧版本标签）')) +
         ' · ' + clock(rs.sentAt) + ' · ' + esc(rs.modelName || '—') + ' · <span class="mono">' + esc(rs.modelKey || '—') + '</span>';
     } else {
       rsTxt = esc(rs.note || '尚未读到最近发送的采样记录');
@@ -1006,6 +1051,7 @@ function modelConfigText(m) {
         (ctx.overWindow ? ' · 估算超窗（原始 ~' + fmtTok1(ctx.rawUsedTokens) + '，约 ' + fmtPct(ctx.rawPct, 1) + ' 窗口）' : '')
       : '等待轨迹';
     var ulVal = u.available ? esc(ul.txt) + ' <span class="vsub">点</span>' : esc(ul.txt);
+    var remTile = remainingTileHtml(u.remaining);
     return '<section class="card db-hero">' +
       '<div class="hero-top"><div style="min-width:0">' +
         '<div class="eyebrow">当前会话</div>' +
@@ -1015,7 +1061,7 @@ function modelConfigText(m) {
       '<div class="kpis k3" style="margin-top:12px;margin-bottom:0">' +
         '<div class="tile"><div class="k">首字延迟 TTFT</div><div class="v">' + fmtMs(tt.avg) + '</div><div class="s">' + (tt.source === 'frontend' ? '前端日志实读 · 完整回合结束时落盘' : '发送到首段回复的本地估算') + ' · 最近 ' + fmtMs(tt.last) + ' · ' + (tt.samples || 0) + ' 次采样</div></div>' +
         '<div class="tile"><div class="k">热缓存窗口</div><div class="v">' + cwMain + '</div><div class="s">' + cwSub + '</div></div>' +
-        '<div class="tile"><div class="k">最近计费轮消耗</div><div class="v">' + ulVal + '</div><div class="s">' + esc(ul.sub) + ' · ' + esc(curSub) + '</div></div>' +
+        '<div class="tile"><div class="k">最近计费轮消耗</div><div class="v">' + ulVal + '</div>' + remTile + '<div class="s">' + esc(ul.sub) + ' · ' + esc(curSub) + '</div></div>' +
       '</div>' +
       '<details class="hero-more" data-keep="hero-more"><summary>会话细节 · 思考强度 / 模型配置 / 轨迹 / 采样对照 <span class="tiny">实读与估算分列</span></summary>' +
         '<div class="rows">' +
@@ -1105,7 +1151,7 @@ function realSampleBox(rs, cur) {
       : (models.currentKey ? '<span style="color:var(--amber)">当前键 <b>' + esc(models.currentKey) + '</b> 不在本地模型目录快照中</span>' : '当前未读到豆包模型选择');
     var kindBadge = fr.stale
       ? '<span class="badge warn">stale · 保留上次有效目录</span>'
-      : (fr.sourceKind === 'live' ? '<span class="badge good">实时解析 · live</span>' : '<span class="badge muted">内置基线</span>');
+      : (fr.sourceKind === 'live' ? '<span class="badge good">实时解析 · live</span>' : (fr.sourceKind === 'cache' ? '<span class="badge cyan">缓存目录 · cache</span>' : '<span class="badge muted">内置基线</span>'));
     var frHtml = '<div class="fresh' + (fr.stale ? ' stale' : '') + '">' +
       '<div class="fl">' + kindBadge +
         '<span class="badge ' + (fr.fixture ? 'amber' : 'muted') + '">' + (fr.fixture ? '夹具测试源' : '纯 Node 只读解析') + '</span>' +
@@ -1257,10 +1303,22 @@ function pkgChips(packages, free) {
     var newer = (head && latest && latest.messageId !== head.messageId && latest.recv >= head.recv) ? latest : null;
     var cov = u.coverage || {};
     var bal = u.balance || { available: false, label: '真实余额 · 本地不可读（日志不含余额）', note: '' };
+    var rem = remainingText(u.remaining);
+    var remSideBadge = rem.ok
+      ? '<span class="badge ' + (rem.exact ? 'good' : 'amber') + '" title="' + esc(rem.title) + '">剩余 ' + esc(rem.total) + ' 点 · 套餐 ' + esc(rem.plan) + ' / 赠送 ' + esc(rem.gift) + ' · ' + esc(rem.suffix) + '</span>'
+      : '<span class="badge muted" title="' + esc(rem.title) + '">剩余额度 · 待实读</span>';
     var T = u.typeLabels || {};
+    // 消耗文案里 fullText 通常已写「…调用模型X」——只在正文没提到该模型时才追加「· 模型 X」，避免重复列同一模型名。
+    var modelTailHtml = function (fullText, names, keys) {
+      var ft = String(fullText || '');
+      var ns = Array.isArray(names) ? names.filter(Boolean) : [];
+      if (ns.length) return ft.indexOf(ns[0]) >= 0 ? '' : ' · 模型 ' + esc(ns.join('/'));
+      var ks = Array.isArray(keys) ? keys.filter(Boolean) : [];
+      return ks.length ? ' · 模型键 ' + esc(ks.join('/')) : '';
+    };
     var msgTxt = function (m) {
       var amt = (m.free || m.total === 0) ? '0 点 · 免费/减免' : fmtPts(m.total) + ' 点';
-      return amt + ' · ' + esc(m.primaryTypeLabel || (m.free ? '免费轮' : '消耗')) + (m.fullText ? ' · ' + esc(m.fullText) : '') + (m.modelNames && m.modelNames.length ? ' · 模型 ' + esc(m.modelNames.join('/')) : '');
+      return amt + ' · ' + esc(m.primaryTypeLabel || (m.free ? '免费轮' : '消耗')) + (m.fullText ? ' · ' + esc(m.fullText) : '') + modelTailHtml(m.fullText, m.modelNames, m.modelKeys);
     };
     var mainNum, mainSub, typeBadge;
     if (!u.available) {
@@ -1285,9 +1343,12 @@ function pkgChips(packages, free) {
     var curSub = u.available
       ? '计费 ' + (cur.chargedCount || 0) + ' 轮' + (cur.freeCount ? ' · 免费 ' + cur.freeCount + ' 轮' : '') + (cur.unknownCount ? ' · 未知 ' + cur.unknownCount + ' 轮' : '') + ' · 按 conv_id 归属当前会话'
       : '等待日志实读';
-    var latestTxt = head
-      ? (head.fullText || '') + (head.modelNames && head.modelNames.length ? ' · 模型 ' + head.modelNames.join('/') : (head.modelKeys && head.modelKeys.length ? ' · 模型键 ' + head.modelKeys.join('/') : ''))
-      : '—';
+    var latestTail = '';
+    if (head) {
+      var hNames = head.modelNames || [], hKeys = head.modelKeys || [], hFt = String(head.fullText || '');
+      latestTail = hNames.length ? (hFt.indexOf(hNames[0]) >= 0 ? '' : ' · 模型 ' + hNames.join('/')) : (hKeys.length ? ' · 模型键 ' + hKeys.join('/') : '');
+    }
+    var latestTxt = head ? ((head.fullText || '') + latestTail) : '—';
     var pkgTxt = head ? pkgChips(head.packages, head.free) : '—';
     var otherTxt = (u.latest && u.latest.outsideCurrent)
       ? (clock(u.latest.recv) + ' · ' + fmtPts(u.latest.total) + ' 点 · ' + esc(u.latest.primaryTypeLabel || '') + '（可能属于其它会话）')
@@ -1312,9 +1373,9 @@ function pkgChips(packages, free) {
         '<span class="badge cyan">实读 · 豆包前端日志</span>' + typeBadge + '</div>' +
         '<button class="ghost-btn small" type="button" data-action="handoff">复制进度摘要</button></div>' +
       '<div class="usage-main"><div><div class="usage-num-wrap">' + mainNum + '</div><div class="meta">' + mainSub + '</div></div>' +
-        '<div class="quota-side"><span class="badge ' + (bal.available ? 'good' : 'muted') + '">' + esc(bal.label || '真实余额 · 本地不可读（日志不含余额）') + '</span></div></div>' +
+        '<div class="quota-side">' + remSideBadge + '</div></div>' +
       '<div class="usage-grid">' +
-        '<div class="usage-cell"><div class="uk">本会话累计</div><div class="uv">' + curTotal + ' <span class="vsub" style="font-size:12px;color:var(--muted);font-weight:500">点</span></div><div class="us">' + esc(curSub) + '</div><div class="pkg-row">' + (types.length ? types.map(function (t) { return '<span class="pkg-chip ' + esc(t.type || '') + '">' + esc(t.label || T[t.type] || t.type) + ' ' + fmtPts(t.amount) + ' 点 · ' + (t.count || 0) + ' 轮</span>'; }).join('') : '<span class="pkg-chip">暂无</span>') + '</div></div>' +
+        '<div class="usage-cell"><div class="uk">本会话累计</div><div class="uv">' + curTotal + ' <span class="vsub" style="font-size:12px;color:var(--muted);font-weight:500">点</span></div><div class="us">' + esc(curSub) + '</div><div class="pkg-row">' + (types.length ? types.map(function (t) { return '<span class="pkg-chip ' + esc(t.type || '') + '">' + esc(t.label || T[t.type] || t.type) + ' ' + fmtPts(t.amount) + ' 点 · ' + (t.count || 0) + ' 轮' + (t.type === 'waived' ? '（名义减免 · 未扣）' : '') + '</span>'; }).join('') : '<span class="pkg-chip">暂无</span>') + '</div></div>' +
         '<div class="usage-cell"><div class="uk">' + (charged ? '最近计费轮消耗构成' : '最近一轮消耗构成') + '</div><div class="uv" style="font-size:15px">' + (head ? (head.free ? '0 点 · 免费' : fmtPts(head.total) + ' 点') : '—') + '</div><div class="pkg-row">' + pkgTxt + '</div><div class="us" style="margin-top:5px">' + esc(latestTxt) + (newer ? '<span style="display:block;margin-top:5px">其后最新一条：' + newerTxt + ' · ' + clock(newer.recv) + '</span>' : '') + '</div></div>' +
         '<div class="usage-cell"><div class="uk">日志覆盖</div><div class="uv" style="font-size:15px">' + esc(cov.fileCount || 0) + ' 个文件 · ' + fmtNum(cov.messageCount || 0) + ' 条消息</div><div class="us">' + covTxt + '</div></div>' +
       '</div>' +
@@ -1322,7 +1383,8 @@ function pkgChips(packages, free) {
         row(charged ? '最近计费轮消耗' : '最近一轮消息消耗（本会话暂无计费轮）', pkgTxt) +
         (newer ? row('其后最新消息', newerTxt + ' · ' + clock(newer.recv)) : '') +
         row('全部日志中最近一条（可能属于其它会话）', esc(otherTxt)) +
-        row('真实余额', esc((bal.label || '真实余额 · 本地不可读（日志不含余额）')) + (bal.note ? ' · ' + esc(bal.note) : '')) +
+        row('真实余额（前端日志）', esc((bal.label || '真实余额 · 本地不可读（日志不含余额）')) + (bal.note ? ' · ' + esc(bal.note) : '')) +
+        row('剩余额度（套餐 / 赠送）', esc(rem.explain) + ' <button class="ghost-btn small" type="button" data-action="quota-refresh">立即同步</button>' + (u.remaining && u.remaining.note ? '<br><span class="tiny">' + esc(u.remaining.note) + '</span>' : '')) +
       '</div>' +
       '<details class="aux-est" data-keep="quota-aux"><summary>本地估算辅助 · 模型倍率 × 可见 tokens <span class="tiny">非账单口径，不与上方真实消耗混用或相加</span></summary>' +
         '<div class="rows">' +
@@ -1487,13 +1549,17 @@ function doubaoBodyParts(snap) {
   function sessionParam() {
     try { return new URLSearchParams(location.search).get('session') || ''; } catch (e) { return ''; }
   }
+  function followParam() {
+    try { return new URLSearchParams(location.search).get('follow') === '1'; } catch (e) { return false; }
+  }
   function shortSessionLabel(id) {
     var s = String(id || '');
     return /^\d{8,}$/.test(s) ? s.slice(-6) : s.slice(0, 18);
   }
   function sessionLink(id) {
     var u = new URL(location.href);
-    if (id) u.searchParams.set('session', id); else u.searchParams.delete('session');
+    if (id) { u.searchParams.set('session', id); u.searchParams.delete('follow'); }
+    else { u.searchParams.delete('session'); u.searchParams.set('follow', '1'); }
     return u.pathname + (u.search || '') + (u.hash || '');
   }
   function renderSessionBar(snap) {
@@ -1505,11 +1571,18 @@ function doubaoBodyParts(snap) {
     var s = d.session || {};
     if (ss.missingId && sessionParam()) {
       var bad = ss.missingId;
-      try { history.replaceState(null, '', sessionLink('')); } catch (e) {}
+      var fallbackId = s.id || ss.selectedId || '';
+      try { history.replaceState(null, '', sessionLink(fallbackId)); } catch (e) {}
+      ss.missingId = null; ss.pinned = true; s.pinned = true;
       if (state.missingNotice !== bad) {
         state.missingNotice = bad;
-        toast('未找到会话 ' + shortSessionLabel(bad) + '，已回退跟随最新活跃', false);
+        toast('未找到会话 ' + shortSessionLabel(bad) + '，已固定到回退会话', false);
       }
+    } else if (!ss.pinned && !sessionParam() && !followParam() && s.id) {
+      // Default: open on whichever session resolves first, then pin this panel to it so concurrent
+      // sessions do not steal the view. Explicit "跟随最新活跃" (?follow=1) still opts into following.
+      try { history.replaceState(null, '', sessionLink(s.id)); } catch (e) {}
+      ss.pinned = true; s.pinned = true;
     }
     var selId = s.id || ss.selectedId || '';
     var followId = ss.followId || '';
@@ -1518,7 +1591,7 @@ function doubaoBodyParts(snap) {
     var followItem = ss.items.filter(function (x) { return x.id === followId; })[0] || null;
     var itemTitle = function (it) { return (it && (it.title || ('会话 ' + (it.shortId || String(it.id || '').slice(-6)))) ) || ''; };
     var itemLabel = function (it) { return itemTitle(it) + (it && it.title ? ' · ' + it.shortId : ''); };
-    var options = ['<option value="">跟随最新活跃' + (followItem ? ' · ' + esc(itemTitle(followItem)) : '') + '</option>'];
+    var options = ['<option value="">跟随最新活跃（自动切换）' + (followItem ? ' · ' + esc(itemTitle(followItem)) : '') + '</option>'];
     ss.items.forEach(function (it) {
       var label = (it.live ? '● ' : '') + itemLabel(it) + (it.id === followId ? ' · 最新活跃' : '');
       options.push('<option value="' + esc(it.id) + '"' + (it.id === selId ? ' selected' : '') + '>' + esc(label) + '</option>');
@@ -1528,15 +1601,14 @@ function doubaoBodyParts(snap) {
     }
     var modeBadge = ss.pinned
       ? '<span class="badge cyan" title="本面板固定在这个会话，不会随其它会话活动跳走；链接可复制/收藏">已固定</span>'
-      : '<span class="badge" title="跟随最新活跃会话；在下拉选择某个会话即可固定本面板">跟随最新</span>';
+      : '<span class="badge" title="显式跟随最新活跃会话；在下拉选择某个会话即可固定本面板">跟随最新</span>';
     var curItem = ss.items.filter(function (x) { return x.id === selId; })[0] || followItem;
     var liveDot = curItem && curItem.live ? ' live' : '';
     var link = sessionLink(selId || followId || '');
     var absLink = location.origin + link;
     var hint;
-    if (ss.missingId) hint = '<span class="sess-warn">未找到会话 ' + esc(shortSessionLabel(ss.missingId)) + '，已回退跟随最新活跃。</span>';
-    else if (ss.pinned) hint = '当前面板固定会话 ' + esc(String(selId).slice(-6)) + ' · 可点“新标签”或复制链接，为另一个会话再开并排面板；各面板独立轮询，互不重置步速采样。';
-    else hint = '正在跟随最新活跃会话 · 在左侧选择任意会话即可固定此面板（URL 写入 ?session=），多开标签互不影响。';
+    if (ss.pinned) hint = '当前面板固定会话 ' + esc(String(selId).slice(-6)) + ' · 打开时默认固定首个会话，不随并行会话跳走；可切换下拉或点“新标签”并排查看。';
+    else hint = '正在显式跟随最新活跃会话 · 在左侧选择任意会话即可固定此面板（URL 写入 ?session=），多开标签互不影响。';
     var sig = [selId, followId, ss.pinned ? '1' : '0', ss.missingId || '', title, options.join(''), hint].join('|');
     if (state.sessionSig === sig) return;
     state.sessionSig = sig;
@@ -1705,6 +1777,26 @@ function doubaoBodyParts(snap) {
     state.catalogBusy = false; render();
   }
 
+  async function refreshQuota(btn) {
+    if (state.quotaBusy) return;
+    state.quotaBusy = true;
+    if (btn) btn.disabled = true;
+    try {
+      var r = await fetch('/api/quota/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Trace-Pane': '1' }, body: '{}' });
+      var j = await r.json().catch(function () { return {}; });
+      if (j && j.remaining && state.snap && state.snap.doubao && state.snap.doubao.usage) state.snap.doubao.usage.remaining = j.remaining;
+      var rm = (j && j.remaining) || {};
+      if (j && j.ok && rm.available) toast('已实读剩余额度：合计 ' + fmtPts(rm.totalRemaining) + ' 点 · 套餐 ' + fmtPts(rm.planRemaining) + ' / 赠送 ' + fmtPts(rm.giftRemaining) + (rm.estimated ? '（其后日志消耗已按池估算扣减）' : '（与弹窗一致）'));
+      else if (j && j.reason === 'quota-page-not-open') toast('没读到：豆包当前没打开「订阅与额度管理」弹窗（头像菜单 → 可用额度）', true);
+      else if (j && j.reason === 'no-doubao-process') toast('没读到：本机未运行豆包客户端', true);
+      else if (j && j.reason === 'probe-unavailable') toast('当前环境不支持只读豆包弹窗（仅 Windows 本机）', true);
+      else toast('实读剩余额度失败：' + ((j && j.reason) || ('HTTP ' + r.status)), true);
+      render();
+    } catch (e) { toast('实读剩余额度请求失败：' + e.message, true); }
+    state.quotaBusy = false;
+    if (btn) btn.disabled = false;
+  }
+
   async function saveCacheTtl(ttlInput, warnInput, btn) {
     var ttl = Number(ttlInput && ttlInput.value);
     var warn = Number(warnInput && warnInput.value);
@@ -1756,6 +1848,7 @@ function doubaoBodyParts(snap) {
       }
       if (act && act.getAttribute('data-action') === 'handoff') { doHandoff(); return; }
       if (act && act.getAttribute('data-action') === 'catalog-refresh') { refreshCatalog(); return; }
+      if (act && act.getAttribute('data-action') === 'quota-refresh') { refreshQuota(act); return; }
       if (act && (act.getAttribute('data-action') === 'cache-ttl-preset' || act.getAttribute('data-action') === 'cache-ttl-save')) {
         var cardTtl = act.closest('.cache-card');
         var ti = cardTtl && cardTtl.querySelector('[data-cache-ttl]');
@@ -1833,7 +1926,7 @@ function doubaoBodyParts(snap) {
       try { history.replaceState(null, '', sessionLink(id)); } catch (err) {}
       state.sessionSig = '';
       state.missingNotice = '';
-      toast(id ? '本面板已固定到所选会话' : '已切回跟随最新活跃会话');
+      toast(id ? '本面板已固定到所选会话' : '已开启跟随最新活跃会话（本面板会随最新活跃自动切换）');
       tick();
     });
     $('#sessionBar').addEventListener('click', function (e) {

@@ -467,7 +467,8 @@ async function sampleProcesses() {
   if (procBusy) return;
   procBusy = true;
   try {
-    const r = await run(PS_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_PROC_SCRIPT], 4500);
+    // CIM Win32_Process enumeration + powershell.exe cold start can take 5s+ on busy hosts; this runs off-request in background.
+    const r = await run(PS_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_PROC_SCRIPT], 20000);
     if (r.code !== 0) {
       procState.error = (r.stderr || r.error || 'process probe failed').trim().slice(0, 200);
       return;
@@ -662,6 +663,20 @@ function cachedDirListing(state, dir, scanFn) {
 const localModelCache = { sig: '', value: null };
 const localModelFileCache = new Map();
 const localModelListCache = { dir: null, at: 0, dirty: true, watcher: null, value: null };
+// Doubao mirrors the selected model in Local Storage `mode_select_value` under the chat and/or launcher
+// origin. Both are replicas of one logical setting: the LevelDB sequence number (last write wins) decides
+// across origins — never let an older launcher value override a newer chat write via origin priority.
+const LS_MODEL_ORIGINS = { 'chrome://doubao-chat': 2, 'chrome://doubao-launcher': 1 };
+const LS_MODEL_KEY_TAIL = '\x00\x01mode_select_value';
+function localStorageModelOrigin(ks) {
+  if (!ks.startsWith('_') || !ks.endsWith(LS_MODEL_KEY_TAIL)) return null;
+  const origin = ks.slice(1, ks.length - LS_MODEL_KEY_TAIL.length);
+  return Object.prototype.hasOwnProperty.call(LS_MODEL_ORIGINS, origin) ? origin : null;
+}
+function validLocalModelKey(v) {
+  const s = String(v == null ? '' : v).trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(s) ? s : null;
+}
 function listLocalModelFiles() {
   return cachedDirListing(localModelListCache, LOCAL_STORAGE_DIR, () => {
     try {
@@ -686,33 +701,45 @@ function decodeLocalStorageValue(buf) {
   if (buf[0] === 1) return body.toString('latin1');
   return buf.toString('utf8');
 }
+// Returns the newest record per exact model-select key inside one file (including tombstones with type 0
+// and key=null, so a newer deletion is never replaced by a stale value from a lower-seq record).
+// Falls back to raw byte scanning for synthetic/legacy fixtures without valid LevelDB entries.
 function scanLocalStorageModel(f) {
-  // 1) Proper LevelDB parse: Local Storage keys look like `_<origin>\x00\x01mode_select_value`.
   try {
     const rows = f.path.toLowerCase().endsWith('.log') ? idbParseWal(fs.readFileSync(f.path)) : idbParseTable(f.path);
-    let best = null;
+    const byKey = new Map();
     for (const r of rows) {
-      if (r.type !== 1 || !r.value) continue;
       const ks = r.key.toString('latin1');
-      if (!ks.endsWith('mode_select_value')) continue;
-      const pri = ks.startsWith('_chrome://doubao-launcher\x00') ? 3 : ks.startsWith('_chrome://doubao-chat\x00') ? 2 : 1;
-      const key = decodeLocalStorageValue(r.value).trim();
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(key)) continue;
+      const origin = localStorageModelOrigin(ks);
+      if (!origin) continue;
+      const keyHex = r.key.toString('hex');
       const seq = Number(r.seq) || 0;
-      if (!best || pri > best.pri || (pri === best.pri && seq >= best.seq)) best = { key, pri, seq };
+      const prev = byKey.get(keyHex);
+      if (prev && prev.seq > seq) continue;
+      const type = r.type === 1 ? 1 : 0;
+      byKey.set(keyHex, {
+        key: type === 1 && r.value ? validLocalModelKey(decodeLocalStorageValue(r.value)) : null,
+        keyHex, origin, pri: LS_MODEL_ORIGINS[origin], seq, type,
+        file: f.name, mtimeMs: f.mtimeMs,
+      });
     }
-    if (best) return best;
+    if (byKey.size) return [...byKey.values()];
   } catch {}
-  // 2) Fixture/legacy fallback: raw byte scan; tolerate arbitrary bytes between the key and the value.
-  let s; try { s = fs.readFileSync(f.path).toString('latin1'); } catch { return null; }
-  let key = null, m;
-  const reLauncher = /doubao-launcher[\s\S]{0,48}?mode_select_value[\s\S]{1,96}?(person-[a-z0-9.\-]{4,80}|seed-[a-z0-9.\-]{2,80}|[a-z][a-z0-9.\-]{4,80})/g;
-  while ((m = reLauncher.exec(s))) key = m[1];
-  if (!key) {
-    const reOld = /mode_select_value[\x00-\x1f\x80-\xff:\x21]{1,24}?([a-z][a-z0-9.\-]{4,80})/g;
-    while ((m = reOld.exec(s))) key = m[1];
+  // Fixture/legacy fallback: raw byte scan; tolerate arbitrary bytes between the key and the value.
+  let s; try { s = fs.readFileSync(f.path).toString('latin1'); } catch { return []; }
+  const found = [];
+  for (const origin of ['chrome://doubao-launcher', 'chrome://doubao-chat']) {
+    const shortOrigin = origin.replace('chrome://', '');
+    const re = new RegExp(`${shortOrigin}[\\s\\S]{0,48}?mode_select_value[\\s\\S]{1,96}?(person-[a-z0-9.\\-]{4,80}|seed-[a-z0-9.\\-]{2,80}|[a-z][a-z0-9.\\-]{4,80})`, 'g');
+    let key = null, m;
+    while ((m = re.exec(s))) key = m[1];
+    if (key) found.push({ key, keyHex: 'raw:' + origin, origin, pri: LS_MODEL_ORIGINS[origin], seq: 0, type: 1, file: f.name, mtimeMs: f.mtimeMs });
   }
-  return key ? { key, pri: 1, seq: 0 } : null;
+  if (found.length) return found;
+  let legacy = null, lm;
+  const reOld = /mode_select_value[\x00-\x1f\x80-\xff:\x21]{1,24}?([a-z][a-z0-9.\-]{4,80})/g;
+  while ((lm = reOld.exec(s))) legacy = lm[1];
+  return legacy ? [{ key: legacy, keyHex: 'raw:legacy', origin: null, pri: 0, seq: 0, type: 1, file: f.name, mtimeMs: f.mtimeMs }] : [];
 }
 function readDoubaoModelSelection() {
   const now = Date.now();
@@ -720,30 +747,52 @@ function readDoubaoModelSelection() {
   const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
   if (sig && sig === localModelCache.sig && localModelCache.value) return localModelCache.value;
 
-  let pick = null;
+  // 1) Merge per exact LevelDB user key across all files: highest seq wins, tombstones suppress older values.
+  //    Prune per-file cache entries for files that have rotated away.
+  const liveNames = new Set(files.map((f) => f.name));
+  for (const k of localModelFileCache.keys()) if (!liveNames.has(k)) localModelFileCache.delete(k);
+  const byKeyHex = new Map();
   for (const f of files) {
     const fSig = `${f.size}:${Math.round(f.mtimeMs)}`;
     let ent = localModelFileCache.get(f.name);
     if (!ent || ent.sig !== fSig) {
-      let found = null;
+      let found = [];
       try { found = scanLocalStorageModel(f); } catch {}
       ent = { sig: fSig, found };
       localModelFileCache.set(f.name, ent);
     }
-    const found = ent.found;
-    if (found && found.key) {
-      if (!pick || found.pri > pick.pri || (found.pri === pick.pri && (found.seq || 0) >= (pick.seq || 0))) {
-        pick = { ...found, file: f.name, updatedAt: Math.round(f.mtimeMs) };
+    for (const c of ent.found) {
+      const prev = byKeyHex.get(c.keyHex);
+      if (!prev || c.seq > prev.seq ||
+          (c.seq === prev.seq && (c.mtimeMs > prev.mtimeMs || (c.mtimeMs === prev.mtimeMs && c.pri >= prev.pri)))) {
+        byKeyHex.set(c.keyHex, c);
       }
+    }
+  }
+  // 2) Among surviving (non-deleted) origin keys, the most recent write (seq) wins; chat breaks exact ties.
+  let pick = null;
+  for (const c of byKeyHex.values()) {
+    if (c.type !== 1 || !c.key) continue;
+    if (!pick || c.seq > pick.seq ||
+        (c.seq === pick.seq && (c.mtimeMs > pick.mtimeMs || (c.mtimeMs === pick.mtimeMs && c.pri >= pick.pri)))) {
+      pick = c;
     }
   }
   const key = pick ? pick.key : null;
   const file = pick ? pick.file : null;
-  const updatedAt = pick ? pick.updatedAt : null;
+  const updatedAt = pick ? Math.round(pick.mtimeMs) : null;
+  const origin = pick ? (pick.origin || null) : null;
   const hit = key ? findCatalogModel(key) : null;
+  // Version identity is derived from the selected model itself (not only from a later sampled send):
+  // key suffix `person-*-26MMDD` → MMDD, menu tag `NNNN 更新` → declared NNNN. Both may disagree (menu copy vs key date).
+  const selVerM = key ? /-(\d{2})(\d{2})(\d{2})$/.exec(key) : null;
+  const selKeyVersion = selVerM ? selVerM[2] + selVerM[3] : null;
+  const selDeclM = hit ? /(?:^|\s)(\d{4})\s*更新/.exec((hit.tags || []).join(' ')) : null;
+  const selDeclaredVersion = selDeclM ? selDeclM[1] : null;
   const value = key
     ? {
         available: true, key, label: hit ? hit.name : doubaoModelLabel(key),
+        origin, keyVersion: selKeyVersion, declaredVersion: selDeclaredVersion,
         catalog: hit ? {
           family: hit.family, window: hit.window, windowLabel: hit.windowLabel,
           memoryProfile: hit.memoryProfile, tags: hit.tags, efforts: hit.efforts,
@@ -756,7 +805,7 @@ function readDoubaoModelSelection() {
         file, updatedAt, readAt: now,
       }
     : {
-        available: false, key: null, label: null, catalog: null,
+        available: false, key: null, label: null, origin: null, catalog: null, keyVersion: null, declaredVersion: null,
         source: 'doubao-localstorage', sourceLabel: '豆包本地模型选择（实读）',
         file: null, updatedAt: null, readAt: now,
         note: LOCAL_STORAGE_DIR ? '豆包本地存储中暂未找到 mode_select_value' : '未找到豆包本地存储目录',
@@ -772,7 +821,7 @@ function readDoubaoModelSelection() {
 //   2) commerce_usage_data_v1 inside agent_runtime_chat_cmd_delivery: per-round real quota consumption.
 const LOG_SCAN_PATH = path.join(STATE_DIR, 'usage-log-cache.json');
 const LOG_SCAN_MAX_FILES = 14; // Doubao keeps daily frontend logs and prunes old ones itself; 14 caps work while covering normal retention
-const LOG_SCAN_VERSION = 4; // bump when parser output changes so stale cached parses are rebuilt once
+const LOG_SCAN_VERSION = 5; // bump when parser output changes so stale cached parses are rebuilt once
 const USAGE_TYPE_LABELS = { gift: '活动赠送', trial: '体验套餐', dailyFree: '每日免费创作额度', waived: '已减免', paid: '付费额度', other: '其他' };
 
 function pickLogStr(line, key) {
@@ -942,6 +991,15 @@ function parseLogTimestamp(line, fallbackMs) {
   return new Date(year, Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime();
 }
 
+const EFFORT_ONLY_MODEL_NAMES = new Set(['自动', '低', '中', '高', '极高', '最高', 'auto']);
+function loggedModelDisplayName(modelKey, rawName) {
+  const raw = String(rawName || '').trim();
+  const k = String(modelKey || '').trim();
+  if (raw && !EFFORT_ONLY_MODEL_NAMES.has(raw)) return raw;
+  const cat = k ? findCatalogModel(k) : null;
+  if (cat && cat.name) return cat.name;
+  return raw || (k ? doubaoModelLabel(k) : '');
+}
 function handleLogLine(line, fileMtimeMs) {
   if (line.includes('"eventName":"e2e_message_trace"') && line.includes('"metric_scene":"end"')) {
     const status = pickLogStr(line, 'status') || '';
@@ -991,7 +1049,7 @@ function handleLogLine(line, fileMtimeMs) {
         conversationId: pickLogStr(line, 'conversation_id') || '',
         sessionId: pickLogStr(line, 'chat_session_id') || '',
         modelKey: sendKey,
-        modelName: pickLogStr(line, 'model_name') || '',
+        modelName: loggedModelDisplayName(sendKey, pickLogStr(line, 'model_name')),
         effortLevel: level,
         modeType: pickLogStr(line, 'mode_type') || '',
         pageRole: pickLogStr(line, 'page_role') || '',
@@ -1202,8 +1260,188 @@ function buildUsageSnapshot(cid, now = Date.now()) {
     balance: { available: false, label: '真实余额 · 本地不可读（日志不含余额）', note: '豆包前端日志只记录每轮消耗事件（commerce_usage_data_v1），不含账户余额字段；本机 subscription / discount 缓存库为空，/alice/commerce 余额与配额汇总接口只在日志里留下超时/请求记录、没有响应值落盘。请在豆包「额度管理 / 常用-用量」查看真实余额。' },
     lastError: logScan.lastError,
     lastScanAt: now,
-    note: '实读豆包前端日志 agent_runtime_chat_cmd_delivery 中的 commerce_usage_data_v1：同一 message_id 的多次进度更新按最新值合并去重（忽略更早的乱序旧值），按 conv_id 归属会话并按消耗类型（活动赠送 / 体验套餐 / 每日免费创作额度 / 已减免 / 付费）拆分。「最近计费轮消耗」取本会话最近一条计费轮；若其后还有免费/减免消息会单独标注。免费/减免轮记 0 点。只覆盖本机保留的前端日志文件（豆包按天滚动、旧文件由客户端自行清理；后端 saman_*.log 不含额度事件），不是账单接口。',
+    note: '实读豆包前端日志 agent_runtime_chat_cmd_delivery 中的 commerce_usage_data_v1：同一 message_id 的多次进度更新按最新值合并去重（忽略更早的乱序旧值），按 conv_id 归属会话并按消耗类型（活动赠送 / 体验套餐 / 每日免费创作额度 / 已减免 / 付费）拆分。「最近计费轮消耗」取本会话最近一条计费轮；若其后还有免费/减免消息会单独标注。免费/减免轮记 0 点；「已减免」按日志原值记名义减免点数（不扣账户余额、不计入累计消耗）。只覆盖本机保留的前端日志文件（豆包按天滚动、旧文件由客户端自行清理；后端 saman_*.log 不含额度事件），不是账单接口。',
   };
+}
+
+// ---------------------------------------------------------------- 剩余额度（套餐 / 赠送）
+// 豆包不把「剩余额度」写进任何本地文件：前端日志 commerce_usage_data_v1 只有每轮消耗，Local Storage / IndexedDB 也没有余额字段。
+// 本机唯一可见的真值在豆包「订阅与额度管理」弹窗（头像菜单 → 可用额度）的渲染文本里：「可用额度 1,719 套餐 1,521 赠送 198」。
+// 这里用 Windows UI Automation 只读枚举豆包进程窗口的文本（不注入、不点击、不读取凭证、不联网）；读到即记为实读锚点并持久化，
+// 之后用前端日志里晚于锚点的真实消耗按池扣减（扣减部分明确标注为估算），不会用推测值冒充接口直连余额。
+const QUOTA_BALANCE_PATH = path.join(STATE_DIR, 'quota-balance.json');
+const QUOTA_PROBE_DISABLED = process.env.TRACE_PANE_DISABLE_QUOTA_PROBE === '1';
+const QUOTA_PROBE_EVERY_MS = 12000; // 上次探针读到弹窗：常驻低频自动刷新
+const QUOTA_PROBE_EVERY_MISS_MS = 20000; // 上次没读到弹窗：降低轮询频率
+const QUOTA_PROBE_TIMEOUT_MS = 9000;
+const quotaProbe = { loaded: false, anchor: null, lastProbeAt: 0, lastProbeOk: false, lastReason: '', probing: null };
+
+// 纯 ASCII 的 UI Automation 只读脚本（经 pwsh -EncodedCommand 以 UTF-16LE 传入，避免中文在命令行编码往返里被破坏）。
+// 「套餐」「赠送」用 [char] 码位拼出：0x5957=套 0x9910=餐；0x8d60=赠 0x9001=送。只读取窗口内文本控件的 Name，不点击、不写任何东西。
+const QUOTA_UIA_PS = `
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$tc = [string][char]0x5957 + [string][char]0x9910
+$gc = [string][char]0x8d60 + [string][char]0x9001
+$ids = @(Get-Process -Name Doubao -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+if ($ids.Count -eq 0) { Write-Output '{"ok":false,"reason":"no-doubao-process"}'; exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$tops = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+$hit = ''
+foreach ($w in $tops) {
+  if ($ids -notcontains $w.Current.ProcessId) { continue }
+  if ($w.Current.ClassName -notlike 'Chrome_WidgetWin*') { continue }
+  $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $flat = New-Object System.Collections.Generic.List[string]
+  foreach ($c in $all) {
+    try {
+      $n = $c.Current.Name
+      if ($n) { $t = $n.Trim(); if ($t) { $flat.Add($t) } }
+    } catch {}
+  }
+  for ($i = 2; $i -lt $flat.Count - 2; $i++) {
+    if ($flat[$i] -ne $tc) { continue }
+    $tot = $flat[$i - 1] -replace ',', ''
+    $plan = $flat[$i + 1] -replace ',', ''
+    $gname = $flat[$i + 2]
+    $gift = $flat[$i + 3] -replace ',', ''
+    if ($gname -eq $gc -and $tot -match '^[0-9]+([.][0-9]+)?$' -and $plan -match '^[0-9]+([.][0-9]+)?$' -and $gift -match '^[0-9]+([.][0-9]+)?$') {
+      $hit = '{"ok":true,"total":' + $tot + ',"plan":' + $plan + ',"gift":' + $gift + '}'
+      break
+    }
+  }
+  if ($hit) { break }
+}
+if ($hit) { Write-Output $hit } else { Write-Output '{"ok":false,"reason":"quota-page-not-open"}' }
+`;
+
+function quotaProbeEnabled() {
+  return process.platform === 'win32' && !QUOTA_PROBE_DISABLED;
+}
+
+function loadQuotaAnchor() {
+  if (quotaProbe.loaded) return;
+  quotaProbe.loaded = true;
+  try {
+    const raw = JSON.parse(fs.readFileSync(QUOTA_BALANCE_PATH, 'utf8'));
+    const nums = raw ? [raw.totalRemaining, raw.planRemaining, raw.giftRemaining].map(Number) : [];
+    if (nums.length === 3 && nums.every((v) => Number.isFinite(v) && v >= 0) && Number(raw.readAt) > 0) {
+      quotaProbe.anchor = { totalRemaining: nums[0], planRemaining: nums[1], giftRemaining: nums[2], readAt: Number(raw.readAt), source: 'doubao-quota-page-uia' };
+    }
+  } catch {}
+}
+
+function saveQuotaAnchor() {
+  try {
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    fs.writeFileSync(QUOTA_BALANCE_PATH, JSON.stringify({ ...quotaProbe.anchor, savedAt: Date.now() }, null, 2));
+  } catch {}
+}
+
+async function probeQuotaBalanceOnce() {
+  if (!quotaProbeEnabled()) return { ok: false, reason: 'probe-unavailable' };
+  if (quotaProbe.probing) return quotaProbe.probing;
+  quotaProbe.probing = (async () => {
+    let out = { ok: false, reason: 'no-output' };
+    try {
+      const enc = Buffer.from(QUOTA_UIA_PS, 'utf16le').toString('base64');
+      const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], QUOTA_PROBE_TIMEOUT_MS);
+      const text = `${r.stdout || ''}\n${r.stderr || ''}`;
+      const m = /\{"ok":(?:true|false)[^}]*\}/.exec(text);
+      if (m) { try { out = JSON.parse(m[0]); } catch {} }
+      if (out.ok) {
+        const anchor = { totalRemaining: Number(out.total), planRemaining: Number(out.plan), giftRemaining: Number(out.gift), readAt: Date.now(), source: 'doubao-quota-page-uia' };
+        if ([anchor.totalRemaining, anchor.planRemaining, anchor.giftRemaining].every((v) => Number.isFinite(v) && v >= 0)) {
+          quotaProbe.anchor = anchor;
+          saveQuotaAnchor();
+          quotaProbe.lastReason = '';
+        } else out = { ok: false, reason: 'bad-numbers' };
+      } else quotaProbe.lastReason = String(out.reason || 'unparsed').slice(0, 60);
+    } catch (e) {
+      out = { ok: false, reason: String((e && e.message) || e).slice(0, 80) };
+      quotaProbe.lastReason = out.reason;
+    } finally {
+      quotaProbe.lastProbeAt = Date.now();
+      quotaProbe.lastProbeOk = !!out.ok;
+      quotaProbe.probing = null;
+    }
+    return out;
+  })();
+  return quotaProbe.probing;
+}
+
+// 在快照接口里按门控间隔触发（不 await）：探针是异步的，接口响应不被它阻塞。
+function maybeProbeQuotaBalance(now = Date.now()) {
+  if (!quotaProbeEnabled() || quotaProbe.probing) return;
+  const gap = quotaProbe.lastProbeOk ? QUOTA_PROBE_EVERY_MS : QUOTA_PROBE_EVERY_MISS_MS;
+  if (!quotaProbe.lastProbeAt || now - quotaProbe.lastProbeAt >= gap) {
+    quotaProbe.lastProbeAt = now;
+    probeQuotaBalanceOnce().catch(() => null);
+  }
+}
+
+function buildQuotaBalanceSnapshot(now = Date.now()) {
+  loadQuotaAnchor();
+  const anchor = quotaProbe.anchor;
+  const out = {
+    available: false, estimated: false, exact: false, source: 'doubao-quota-page-uia',
+    sourceLabel: '豆包「订阅与额度管理」弹窗（Windows UI Automation 只读）',
+    entryPath: '豆包左下头像菜单 → 可用额度（弹窗标题「订阅与额度管理」）',
+    probeEnabled: quotaProbeEnabled(), probeOk: quotaProbe.lastProbeOk, probeReason: quotaProbe.lastReason || '',
+    readAt: anchor ? anchor.readAt : null,
+    totalRemaining: null, planRemaining: null, giftRemaining: null,
+    anchor: anchor ? { totalRemaining: anchor.totalRemaining, planRemaining: anchor.planRemaining, giftRemaining: anchor.giftRemaining, readAt: anchor.readAt } : null,
+    sinceRead: null,
+    label: '', note: '',
+  };
+  if (!anchor) {
+    if (!quotaProbeEnabled()) {
+      out.label = '剩余额度 · 当前环境不支持只读（仅 Windows 本机可读豆包弹窗）';
+      out.note = '剩余额度不落盘：只存在于豆包「订阅与额度管理」弹窗（头像菜单 → 可用额度）的渲染文本里。轨迹窗只在 Windows 本机上用 UI Automation 只读该弹窗；当前环境不是 Windows 或探针被禁用，因此不读、不估算、不编造。';
+      return out;
+    }
+    out.label = '剩余额度 · 尚未读到（在豆包打开「订阅与额度管理」弹窗后自动实读）';
+    out.note = '豆包不把剩余额度写入本地磁盘：前端日志 commerce_usage_data_v1 只记录每轮消耗，Local Storage / IndexedDB 也没有余额字段。轨迹窗以 Windows UI Automation 只读豆包「头像菜单 → 可用额度」弹窗渲染出的「套餐 / 赠送」数字（本机只读、不点击、不联网）；读到后记下实读时间与基数，未读到前如实标注，不估算、不编造。';
+    return out;
+  }
+  const since = { messages: 0, total: 0, plan: 0, gift: 0, other: 0 };
+  for (const m of logScan.messages.values()) {
+    if (!m || m.total == null || m.total <= 0) continue;
+    if (!(Number(m.lastRecv) > anchor.readAt)) continue;
+    since.messages += 1;
+    let pk = 0;
+    for (const p of m.packages || []) {
+      if (p.amount == null) continue;
+      pk += p.amount;
+      if (p.type === 'gift') since.gift += p.amount;
+      else if (p.type === 'trial' || p.type === 'paid') since.plan += p.amount;
+      else since.other += p.amount;
+    }
+    if (m.total - pk > 0) since.other += m.total - pk;
+    since.total += m.total;
+  }
+  const planUsed = round2(since.plan), giftUsed = round2(since.gift), otherUsed = round2(since.other);
+  const deducted = round2(planUsed + giftUsed);
+  const exact = since.messages === 0;
+  out.available = true;
+  out.exact = exact;
+  out.estimated = !exact;
+  out.readAt = anchor.readAt;
+  out.totalRemaining = round2(Math.max(0, anchor.totalRemaining - deducted));
+  out.planRemaining = round2(Math.max(0, anchor.planRemaining - planUsed));
+  out.giftRemaining = round2(Math.max(0, anchor.giftRemaining - giftUsed));
+  out.sinceRead = { messages: since.messages, total: round2(since.total), plan: planUsed, gift: giftUsed, other: otherUsed, deducted };
+  out.label = exact ? '剩余额度 · 豆包「订阅与额度管理」实读' : '剩余额度 · 实读基数 + 其后日志消耗扣减（估算）';
+  const at = new Date(anchor.readAt).toLocaleTimeString('zh-CN', { hour12: false });
+  out.note = `实读基数取自豆包「订阅与额度管理」弹窗（头像菜单 → 可用额度）：合计 ${anchor.totalRemaining} · 套餐 ${anchor.planRemaining} · 赠送 ${anchor.giftRemaining}（读到于 ${at}）` +
+    (exact
+      ? '；其后日志里暂无新的计费消耗，数字与弹窗一致。'
+      : `；其后日志里新增 ${since.messages} 条计费消耗 ${round2(since.total)} 点，按池扣减（活动赠送 → 赠送池；体验套餐 / 付费额度 → 套餐池）后为 合计 ${out.totalRemaining} · 套餐 ${out.planRemaining} · 赠送 ${out.giftRemaining}——这部分是本地估算，不是服务端实时余额。`) +
+    (otherUsed > 0 ? `另有 ${otherUsed} 点未归类消耗（每日免费创作额度 / 其他）未计入扣减。` : '') +
+    (Math.abs(anchor.totalRemaining - (anchor.planRemaining + anchor.giftRemaining)) > 0.009 ? ' 弹窗里「可用额度」合计与套餐 + 赠送不相等，如实保留原值。' : '') +
+    ' 重新打开该弹窗会自动刷新为新的实读基数。';
+  return out;
 }
 
 function buildFrontendTtftSnapshot(convId, now = Date.now()) {
@@ -1308,6 +1546,7 @@ function buildModelRouteSnapshot(modelSel, sample, now = Date.now(), cid = curre
   const billing = latestUsageModelForConversation(cid);
   const sentCat = sent ? findCatalogMatch([sent.key], [sent.name]) : null;
   const billingCat = billing.available ? findCatalogMatch(billing.modelKeys, billing.modelNames) : null;
+  // *VsSelected / billingVsSent are MISMATCH flags (true = differs), kept by these names for API compatibility.
   const sentVsSelected = !!(selectedReady && sent && !sameModelIdentity(selKeys, selNames, [sent.key], [sent.name]));
   const billingVsSelected = !!(selectedReady && billing.available && !sameModelIdentity(selKeys, selNames, billing.modelKeys, billing.modelNames));
   const billingVsSent = !!(sent && billing.available && !sameModelIdentity([sent.key], [sent.name], billing.modelKeys, billing.modelNames));
@@ -1463,11 +1702,14 @@ function buildEffortSnapshot(modelSel, st = currentDefaultState()) {
   if (!last) return base;
   const row = levels.find((l) => Number(l.level) === Number(last.effortLevel));
   const name = row ? row.name : (Number(last.effortLevel) === defaultLevel && defaultName ? defaultName : `档位 ${last.effortLevel}`);
-  const maxLevel = levels.length ? Math.max(...levels.map((l) => Number(l.level))) : null;
+  // Auto mode (e.g. level 8 = 自动) is an automatic routing toggle, not the highest thinking tier.
+  const nonAutoLevels = levels.filter((l) => !/自动/.test(String(l.name || '')));
+  const maxLevel = nonAutoLevels.length ? Math.max(...nonAutoLevels.map((l) => Number(l.level))) : null;
+  const isAutoLevel = !!(row && /自动/.test(String(row.name || '')));
   const stale = !!(last.modelKey && modelSel && modelSel.key ? last.modelKey !== modelSel.key : (last.modelName && modelSel && modelSel.label && last.modelName !== modelSel.label));
   return {
     ...base, available: true, level: Number(last.effortLevel), name, label: name,
-    isMax: maxLevel != null ? Number(last.effortLevel) === maxLevel : null,
+    isMax: isAutoLevel ? false : (maxLevel != null ? Number(last.effortLevel) === maxLevel : null),
     isDefault: defaultLevel != null ? Number(last.effortLevel) === defaultLevel : null,
     stale, fallbackToLatest, lastSent: { ...last, effortName: name },
     recentSends: fallbackToLatest ? 1 : hist.recentSends,
@@ -1623,14 +1865,55 @@ function ensureContextForWindow(W, now, st = currentDefaultState()) {
   }
 }
 const CHAT_TRUTH_REFRESH_MS = 4000;
-const chatTruthCache = { dir: null, sig: '', at: 0, byConv: new Map(), error: '' };
-function chatIdbFileList() {
-  if (!CHAT_IDB_DIR) return [];
+const chatTruthCache = { sigKey: '', sig: '', at: 0, byConv: new Map(), error: '' };
+const CONTEXT_IDB_SPECS = [
+  { prefix: 'chrome_doubao-chat', dbName: 'chrome_doubao-chat_0', label: '豆包聊天' },
+  { prefix: 'chrome_doubao-launcher', dbName: 'chrome_doubao-launcher_0', label: '豆包技能/启动器' },
+  { prefix: 'chrome_doubao-text-picker', dbName: 'chrome_doubao-text-picker_0', label: '豆包文本选取' },
+];
+// 「技能 → 用量」界面运行在 launcher 宿主下，消息与 ext.context_window_usage 缓存在各自的 IndexedDB 库中。
+// 仅扫描上述白名单 origin（以及显式指定的 CHAT_IDB_DIR），只读。
+function contextIdbStores() {
+  const stores = [];
+  const seen = new Set();
+  const addStore = (dir) => {
+    if (!dir) return;
+    const abs = path.resolve(dir);
+    const low = abs.toLowerCase();
+    if (seen.has(low)) return;
+    const base = path.basename(abs);
+    const spec = CONTEXT_IDB_SPECS.find((s) => base.startsWith(s.prefix + '_')) || null;
+    seen.add(low);
+    stores.push({ dir: abs, dbName: base.replace(/\.leveldb$/i, ''), label: spec ? spec.label : '豆包子应用' });
+  };
+  const envDirs = String(process.env.DOUBAO_CONTEXT_IDB_DIRS || '').split(/[;|]/).map((s) => s.trim()).filter(Boolean);
+  if (envDirs.length) {
+    envDirs.forEach(addStore);
+    addStore(CHAT_IDB_DIR);
+    return stores;
+  }
+  addStore(CHAT_IDB_DIR);
+  const idbRoot = process.env.DOUBAO_INDEXEDDB_DIR || (CHAT_IDB_DIR ? path.dirname(CHAT_IDB_DIR) : (DOUBAO_PROFILE_DIR ? path.join(DOUBAO_PROFILE_DIR, 'IndexedDB') : ''));
+  if (idbRoot) {
+    try {
+      const names = fs.readdirSync(idbRoot).filter((n) => /^chrome_doubao-(?:chat|launcher|text-picker)_\d+\.indexeddb\.leveldb$/i.test(n));
+      names.sort();
+      for (const n of names) addStore(path.join(idbRoot, n));
+    } catch {}
+  }
+  for (const spec of CONTEXT_IDB_SPECS) {
+    const p = idbRoot ? path.join(idbRoot, spec.dbName + '.indexeddb.leveldb') : '';
+    if (p) addStore(p);
+  }
+  return stores.filter((s) => { try { return fs.statSync(s.dir).isDirectory(); } catch { return false; } });
+}
+function chatIdbFileList(dir = CHAT_IDB_DIR) {
+  if (!dir) return [];
   try {
-    return fs.readdirSync(CHAT_IDB_DIR)
+    return fs.readdirSync(dir)
       .filter((n) => /\.(ldb|log|sst)$/i.test(n))
       .map((name) => {
-        const p = path.join(CHAT_IDB_DIR, name);
+        const p = path.join(dir, name);
         try { const st = fs.statSync(p); return { name, path: p, size: st.size, mtimeMs: st.mtimeMs }; } catch { return null; }
       })
       .filter(Boolean)
@@ -1644,52 +1927,70 @@ function windowLabelFromTokens(w) {
   if (n % 1000 === 0) return `${n / 1000}K`;
   return String(n);
 }
+// Cross-store recency cannot compare LevelDB seq (each LevelDB database has an independent seq counter).
+// Message IDs (receivedMessages key) are snowflake-like and monotonic; same message streamed tool chunks tie-break by used tokens then seq.
+function compareContextRank(a, b) {
+  if (!b) return 1;
+  try {
+    const ra = BigInt(String(a.midRankStr || '0')), rb = BigInt(String(b.midRankStr || '0'));
+    if (ra !== rb) return ra > rb ? 1 : -1;
+  } catch {}
+  if (a.messageTime != null && b.messageTime != null && a.messageTime !== b.messageTime) return a.messageTime > b.messageTime ? 1 : -1;
+  if (a.usedTokens !== b.usedTokens) return a.usedTokens > b.usedTokens ? 1 : -1;
+  return (a.seq || 0) >= (b.seq || 0) ? 1 : -1;
+}
 // Decode only SSV values >= 2KB: the mainTaskDataMap state record is ~40-60KB, while hundreds of small
-// settings/index records never contain message extensions. Read-only; files are only re-read when changed.
+// settings/index records never contain message extensions. Read-only.
 function scanChatContextTruth(now) {
   const found = new Map();
   let filesSeen = 0;
-  for (const f of chatIdbFileList()) {
-    filesSeen += 1;
-    let rows;
-    try {
-      rows = f.name.toLowerCase().endsWith('.log') ? idbParseWal(fs.readFileSync(f.path)) : idbParseTable(f.path);
-    } catch { continue; }
-    for (const r of rows) {
-      if (!r.value || r.value.length < 2048) continue;
-      const val = decodeIdbSsv(r.value);
-      const tm = val && val.state && val.state.mainTaskDataMap;
-      if (!tm || typeof tm !== 'object') continue;
-      for (const task of Object.values(tm)) {
-        const msgs = task && task.receivedMessages;
-        if (!msgs || typeof msgs !== 'object') continue;
-        for (const [mid, m] of Object.entries(msgs)) {
-          if (!m || typeof m !== 'object') continue;
-          const cid = String(m.conversationId || m.sessionId || '');
-          if (!cid) continue;
-          const ext = m.extra && m.extra.ext;
-          const raw = ext && ext.context_window_usage;
-          if (!raw) continue;
-          let obj = raw;
-          if (typeof raw === 'string') { try { obj = JSON.parse(raw); } catch { continue; } }
-          if (!obj || typeof obj !== 'object') continue;
-          const parts = {}; let used = 0;
-          for (const [k, v] of Object.entries(obj)) {
-            if (k === 'total_window_size') continue;
-            const n = Number(v);
-            if (Number.isFinite(n) && n >= 0) { parts[k] = n; used += n; }
-          }
-          const win = Number(obj.total_window_size) || 0;
-          if (!(used > 0) || !(win > 0)) continue;
-          let midRank = 0n;
-          try { midRank = BigInt(String(mid)); } catch {}
-          const seq = Number(r.seq) || 0;
-          const prev = found.get(cid);
-          if (!prev || seq > prev.seq || (seq === prev.seq && midRank > prev.midRank)) {
-            found.set(cid, {
-              seq, midRank, usedTokens: Math.round(used), windowTokens: Math.round(win), pct: used / win, parts,
-              readAt: now, messageTime: Number(ext.create_time) || Number(m.create_time) || null,
-            });
+  const putBest = (map, key, cand) => {
+    if (!key) return;
+    const prev = map.get(key);
+    if (!prev || compareContextRank(cand, prev) > 0) map.set(key, cand);
+  };
+  for (const store of contextIdbStores()) {
+    for (const f of chatIdbFileList(store.dir)) {
+      filesSeen += 1;
+      let rows;
+      try {
+        rows = f.name.toLowerCase().endsWith('.log') ? idbParseWal(fs.readFileSync(f.path)) : idbParseTable(f.path);
+      } catch { continue; }
+      for (const r of rows) {
+        if (r.type !== 1 || !r.value || r.value.length < 256) continue;
+        const val = decodeIdbSsv(r.value);
+        const tm = val && val.state && val.state.mainTaskDataMap;
+        if (!tm || typeof tm !== 'object') continue;
+        for (const [taskKey, task] of Object.entries(tm)) {
+          const msgs = task && task.receivedMessages;
+          if (!msgs || typeof msgs !== 'object') continue;
+          for (const [mid, m] of Object.entries(msgs)) {
+            if (!m || typeof m !== 'object') continue;
+            const ext = m.extra && m.extra.ext;
+            const raw = ext && ext.context_window_usage;
+            if (!raw) continue;
+            let obj = raw;
+            if (typeof raw === 'string') { try { obj = JSON.parse(raw); } catch { continue; } }
+            if (!obj || typeof obj !== 'object') continue;
+            const parts = {}; let used = 0;
+            for (const [k, v] of Object.entries(obj)) {
+              if (k === 'total_window_size') continue;
+              const n = Number(v);
+              if (Number.isFinite(n) && n >= 0) { parts[k] = n; used += n; }
+            }
+            const win = Number(obj.total_window_size) || 0;
+            if (!(used > 0) || !(win > 0)) continue;
+            const cid = String(m.conversationId || '');
+            const subSessionId = String(m.sessionId || taskKey || '');
+            if (!cid && !subSessionId) continue;
+            const cand = {
+              seq: Number(r.seq) || 0, midRankStr: (() => { try { return BigInt(String(mid)).toString(); } catch { return '0'; } })(),
+              usedTokens: Math.round(used), windowTokens: Math.round(win), pct: used / win, parts,
+              readAt: now, messageTime: Number(ext.create_time) || Number(m.create_time) || Number(m.update_time) || null,
+              dbName: store.dbName, dbLabel: store.label,
+            };
+            if (cid) putBest(found, cid, cand);
+            if (subSessionId) putBest(found, subSessionId, cand);
           }
         }
       }
@@ -1697,48 +1998,57 @@ function scanChatContextTruth(now) {
   }
   return { found, filesSeen };
 }
-// Real context-window usage lives in Doubao's chat IndexedDB message cache:
+// Real context-window usage lives in Doubao chat/launcher/text-picker IndexedDB message caches:
 // state.mainTaskDataMap[*].receivedMessages[*].extra.ext.context_window_usage (JSON string).
-// Returns nulls + reason when the current session has no cached reply yet; never filled with estimates.
+// Returns nulls + reason when no cached reply for the target conversation is found; never filled with estimates.
 function readChatContextTruth(convId, now = Date.now()) {
   const unavailable = (reason) => ({
-    available: false, source: 'doubao-chat-indexeddb', field: 'ext.context_window_usage',
+    available: false, source: 'doubao-chat-indexeddb', field: 'ext.context_window_usage', dbName: null, sourceLabel: '豆包 IndexedDB 消息缓存',
     usedTokens: null, windowTokens: null, windowLabel: null, pct: null, readAt: null,
     reason, note: reason,
   });
   if (!convId) return unavailable('当前会话尚未建立，聊天缓存暂不可用；以豆包「上下文用量」为准');
-  if (!CHAT_IDB_DIR) return unavailable('未找到豆包聊天 IndexedDB 目录（可用 DOUBAO_CHAT_IDB_DIR 或 DOUBAO_PROFILE_DIR 指定）；本地暂不可读，以豆包「上下文用量」为准');
-  const files = chatIdbFileList();
-  const sig = files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join('|');
+  const stores = contextIdbStores();
+  if (!stores.length) return unavailable('未找到豆包聊天/技能启动器 IndexedDB 目录（可用 DOUBAO_CHAT_IDB_DIR 或 DOUBAO_PROFILE_DIR 指定）；本地不可读，以豆包「上下文用量」为准');
+  const storeFiles = stores.map((s) => ({ store: s, files: chatIdbFileList(s.dir) }));
+  const sig = storeFiles.map((sf) => `${sf.store.dir}|` + sf.files.map((f) => `${f.name}:${f.size}:${Math.round(f.mtimeMs)}`).join(',')).join('|');
+  const sigKey = stores.map((s) => s.dir).join(';');
   const cache = chatTruthCache;
-  if (cache.dir !== CHAT_IDB_DIR) { cache.dir = CHAT_IDB_DIR; cache.sig = ''; cache.at = 0; cache.byConv.clear(); cache.error = ''; }
+  if (cache.sigKey !== sigKey) { cache.sigKey = sigKey; cache.sig = ''; cache.at = 0; cache.byConv.clear(); cache.error = ''; }
   const changed = sig !== cache.sig;
   if (!cache.at || (changed && now - cache.at >= CHAT_TRUTH_REFRESH_MS)) {
     try {
       const res = scanChatContextTruth(now);
       if (res.filesSeen > 0) {
-        for (const [cid, tr] of res.found) cache.byConv.set(cid, tr);
-        if (cache.byConv.size > 24) {
-          const keep = [...cache.byConv.entries()].sort((a, b) => (b[1].readAt || 0) - (a[1].readAt || 0)).slice(0, 16);
-          cache.byConv = new Map(keep);
+        for (const [cid, tr] of res.found) {
+          const prev = cache.byConv.get(cid);
+          if (!prev || compareContextRank(tr, prev) > 0) cache.byConv.set(cid, tr);
+        }
+        if (cache.byConv.size > 64) {
+          const sorted = [...cache.byConv.entries()].sort((a, b) => {
+            try { const ra = BigInt(a[1].midRankStr || '0'), rb = BigInt(b[1].midRankStr || '0'); if (ra !== rb) return ra > rb ? -1 : 1; } catch {}
+            return (b[1].seq || 0) - (a[1].seq || 0);
+          });
+          cache.byConv = new Map(sorted.slice(0, 48));
         }
         cache.error = '';
       } else cache.error = 'no-chat-idb-files';
     } catch (e) { cache.error = String((e && e.message) || e).slice(0, 80); }
     cache.sig = sig; cache.at = now;
   }
-  const hit = cache.byConv.get(convId);
+  const hit = cache.byConv.get(String(convId));
   if (!hit) {
-    const reason = (cache.error === 'no-chat-idb-files' || !files.length)
-      ? '未找到豆包聊天 IndexedDB 缓存文件；本地暂不可读，以豆包「上下文用量」为准'
-      : '当前会话聊天缓存中尚未出现 ext.context_window_usage（可能尚未收到回复，或豆包更改了缓存格式）；本地暂不可读，以豆包「上下文用量」为准';
+    const reason = (cache.error === 'no-chat-idb-files' || !storeFiles.some((sf) => sf.files.length))
+      ? '未找到豆包 IndexedDB 消息缓存文件；本地不可读，以豆包「上下文用量」为准'
+      : '当前会话在豆包聊天/技能启动器等 IndexedDB 消息缓存中均尚未出现 ext.context_window_usage（可能尚未收到已同步回复，或缓存已淘汰）；本地不可读，以豆包「上下文用量」为准';
     return unavailable(reason);
   }
+  const sourceLabel = `${hit.dbLabel || '豆包聊天'} IndexedDB 消息缓存`;
   return {
-    available: true, source: 'doubao-chat-indexeddb', sourceLabel: '豆包聊天 IndexedDB 消息缓存', field: 'ext.context_window_usage',
+    available: true, source: 'doubao-chat-indexeddb', sourceLabel, field: 'ext.context_window_usage', dbName: hit.dbName || null,
     usedTokens: hit.usedTokens, windowTokens: hit.windowTokens, windowLabel: windowLabelFromTokens(hit.windowTokens),
     pct: hit.pct, readAt: hit.readAt, messageTime: hit.messageTime, parts: hit.parts,
-    note: '实读自豆包聊天 IndexedDB 消息缓存的消息字段 ext.context_window_usage（最近一条已同步回复；随豆包消息同步刷新）',
+    note: `实读自${sourceLabel}的消息字段 ext.context_window_usage（最近一条已同步回复；跨聊天/技能启动器等宿主缓存合并，不混比各库独立序号）`,
     reason: '',
   };
 }
@@ -1792,8 +2102,8 @@ function buildContextSnapshot(modelSel, now = Date.now(), route = null, st = cur
     : windowSource === 'route-unknown' ? '实际路由/计费模型未命中模型目录，分母窗口未知（不误用当前所选模型窗口）'
     : '当前所选模型未命中模型目录，窗口未知';
   const noteLead = truth.available
-    ? '双轨口径：豆包「上下文用量」真值已从聊天 IndexedDB 缓存的消息字段 ext.context_window_usage 实读（主数字；最近一条已同步回复的 system_prompt + messages + skills + tools，随豆包同步刷新）；以下为本地重建估算（经验口径，非服务端数值，仅作构成与参考）'
-    : '双轨口径：当前未在豆包聊天 IndexedDB 缓存中读到本会话的 ext.context_window_usage（可能尚未收到回复，或豆包更改了缓存结构），以下为本地重建估算（经验口径，非服务端数值）';
+    ? `双轨口径：豆包「上下文用量」真值已从${truth.sourceLabel || '聊天 IndexedDB 消息缓存'}的消息字段 ext.context_window_usage 实读（主数字；跨聊天 IndexedDB 与技能启动器等宿主缓存合并取最近一条已同步回复的 system_prompt + messages + skills + tools，随豆包同步刷新）；以下为本地重建估算（经验口径，非服务端数值，仅作构成与参考）`
+    : '双轨口径：当前未在豆包聊天 IndexedDB 或技能启动器等宿主消息缓存中读到本会话的 ext.context_window_usage（可能尚未收到已同步回复或缓存已淘汰），以下为本地重建估算（经验口径，非服务端数值）';
   return {
     estimated: true, available,
     // Real value from Doubao's chat IndexedDB message cache when present; nulls + reason otherwise. Never filled with estimates.
@@ -1872,12 +2182,28 @@ function agentIdFromPath(p) {
   const i = parts.lastIndexOf('agents');
   return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
 }
+function redactTitlePaths(s) {
+  return String(s || '')
+    .replace(/file:\/\/\/[^\s<>()\[\]"']*/gi, (m) => '…/' + String(m.split('/').filter(Boolean).pop() || '').slice(0, 24))
+    .replace(/(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\s<>()\[\]"']*/g, (m) => {
+      const parts = m.split(/[\\/]/).filter(Boolean);
+      return '…\\' + String(parts[parts.length - 1] || '').slice(0, 24);
+    })
+    .replace(/\/(?:Users|home)\/[^\s<>()\[\]"']*/gi, (m) => {
+      const parts = m.split('/').filter(Boolean);
+      return '…/' + String(parts[parts.length - 1] || '').slice(0, 24);
+    });
+}
 function normalizeSessionTitle(content) {
   let s = '';
   if (typeof content === 'string') s = content;
   else if (Array.isArray(content)) s = content.map((x) => (typeof x === 'string' ? x : (x && (x.text || x.content)) || '')).join(' ');
   else if (content && typeof content === 'object') s = content.text || content.content || '';
-  s = String(s || '').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  s = String(s || '')
+    .replace(/\[([^\]]*)\]\(\s*<[^>]*>\s*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, ' ');
+  s = redactTitlePaths(s).replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return '';
   return s.length > 44 ? s.slice(0, 44) + '…' : s;
 }
@@ -2319,6 +2645,8 @@ function buildDoubaoSnapshot(st = currentDefaultState()) {
   const composition = buildCompositionSnapshot(now, st);
   const cid = currentConversationId(st);
   const usage = buildUsageSnapshot(cid, now);
+  maybeProbeQuotaBalance(now);
+  usage.remaining = buildQuotaBalanceSnapshot(now);
   const ttftFrontend = buildFrontendTtftSnapshot(cid, now);
   const effort = buildEffortSnapshot(model, st);
   const realSample = buildRealSampleSnapshot(model, now, st);
@@ -2326,7 +2654,7 @@ function buildDoubaoSnapshot(st = currentDefaultState()) {
   return {
     ok: !!st.trackedPath,
     estimated: true,
-    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：优先实读聊天 IndexedDB 消息缓存中的 ext.context_window_usage（system_prompt + messages + skills + tools，缺失时标「本地不可读」并由本地轨迹重建估算兜底）；本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话可见内容构成、token/s 与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；TTFT 首字延迟优先取自豆包前端日志 e2e_message_trace.first_token_receive_elapsed_ms（实读），无样本时回退本地轨迹间隔估算；真实余额本地不可读（日志不含余额）',
+    note: '模型选择/思考强度/发送记录采样键（前端日志）/每轮额度消耗取自豆包本地数据与前端日志（实读；发送记录采样仅代表前端发送记录，不等同服务端实际推理模型）；当前上下文用量为双轨口径：优先实读聊天 IndexedDB 消息缓存中的 ext.context_window_usage（system_prompt + messages + skills + tools，缺失时标「本地不可读」并由本地轨迹重建估算兜底）；本地轨迹重建估算（经验口径，非服务端数值，单轮超窗时如实标「估算超窗」并保留原始估算，不截平、不伪造截断或压缩计数）、整会话可见内容构成、token/s 与热缓存（参考 TTL 为本地经验值、非豆包官方缓存时长）为本地估算；TTFT 首字延迟优先取自豆包前端日志 e2e_message_trace.first_token_receive_elapsed_ms（实读），无样本时回退本地轨迹间隔估算；前端日志不含余额字段（usage.balance 仍标本地不可读），剩余额度改为只读豆包「订阅与额度管理」弹窗实读（套餐 / 赠送，见 usage.remaining，读不到如实标未读到、不估算）',
     session: {
       id: st.sessionId || null,
       shortId: st.sessionId ? String(st.sessionId).slice(-6) : null,
@@ -2731,7 +3059,9 @@ function refreshCatalog({ reason = 'manual', forceReparse = false } = {}) {
   const p = (async () => {
     const sigInfo = computeCatalogSourceSig();
     if (!forceReparse && catalogState.sourceKind !== 'bundled' && !catalogState.stale && sigInfo.ok && sigInfo.sig === catalogState.sourceSig) {
-      // Source signature unchanged: do not re-read or rebuild the catalog.
+      // Source signature unchanged: do not re-read or rebuild the catalog. A disk-restored catalog whose
+      // live source signature still matches is verified live-source content (reuse only skips decoding).
+      if (catalogState.sourceKind === 'cache') catalogState.sourceKind = 'live';
       catalogState.lastCheckAt = Date.now(); catalogState.stale = false; catalogState.lastError = null;
       catalogState.refreshing = false;
       return { ok: true, changed: false, reused: true, sig: sigInfo.short, freshness: catalogFreshness() };
@@ -2784,7 +3114,10 @@ function autoCheckCatalog({ wait = false } = {}) {
   if (catalogState.lastCheckAt && now - catalogState.lastCheckAt < ttlMs) return Promise.resolve(null);
   catalogState.lastCheckAt = now;
   const sigInfo = computeCatalogSourceSig();
-  if (!catalogState.stale && sigInfo.ok && sigInfo.sig === catalogState.sourceSig) return Promise.resolve({ ok: true, changed: false, reused: true, sigChecked: true, sig: sigInfo.short, freshness: catalogFreshness() });
+  if (!catalogState.stale && sigInfo.ok && sigInfo.sig === catalogState.sourceSig) {
+    if (catalogState.sourceKind === 'cache') catalogState.sourceKind = 'live';
+    return Promise.resolve({ ok: true, changed: false, reused: true, sigChecked: true, sig: sigInfo.short, freshness: catalogFreshness() });
+  }
   const p = refreshCatalog({ reason: 'auto', forceReparse: false });
   return wait ? p : Promise.resolve(null);
 }
@@ -2957,12 +3290,18 @@ async function buildHandoff(st = currentDefaultState()) {
     if (head) lines.push(`- ${uc.latestCharged ? '最近计费轮消耗' : '最近一轮消耗（本会话暂无计费轮）'}（前端日志 commerce_usage_data_v1 实读${uc.latestCharged ? '，最近计费轮' : ''}）：${head.free ? '免费/减免 0 点' : `${head.total ?? '—'} 点`}（${head.primaryTypeLabel}${head.updates > 1 ? ` · ${head.updates} 次更新合并` : ''}${head.modelNames?.length ? ` · ${head.modelNames.join('/')}` : ''}）`);
     else lines.push('- 最近计费轮消耗：当前会话暂无额度事件（新会话或日志尚未落盘）');
     if (latestFree) lines.push(`- 其后最新一条消息为${latestFree.free ? '免费/减免 0 点' : `${latestFree.total ?? '未知'} 点`}（${latestFree.primaryTypeLabel}${latestFree.fullText ? ` · ${latestFree.fullText}` : ''}${latestFree.modelNames?.length ? ` · ${latestFree.modelNames.join('/')}` : ''}${latestFree.recv ? ` · ${new Date(latestFree.recv).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}）`);
-    const split = (uc.types || []).map((t) => `${t.label} ${t.amount} 点`).join(' / ');
+    const split = (uc.types || []).map((t) => `${t.label} ${t.amount} 点${t.type === 'waived' ? '（名义减免 · 未扣）' : ''}`).join(' / ');
     lines.push(`- 本会话累计真实消耗（按消息去重）：${uc.total ?? 0} 点 · ${uc.messageCount} 条消息（计费 ${uc.chargedCount} / 免费或减免 ${uc.freeCount}）${split ? ` · 拆分：${split}` : ''}`);
     if (usage.latest) lines.push(`- 全部日志中最近一条（可能属于其它会话）：${usage.latest.free ? '免费/减免' : `${usage.latest.total ?? '—'} 点`}（${usage.latest.primaryTypeLabel}${usage.latest.fullText ? ` · ${usage.latest.fullText}` : ''}${usage.latest.outsideCurrent ? ' · 非当前会话' : ''}）`);
     lines.push(`- 真实余额：${usage.balance?.label || '真实余额 · 本地不可读（日志不含余额）'}（日志不含余额字段，请以豆包「额度管理」为准）`);
   } else {
     lines.push('- 额度消耗（日志实读）：尚未在前端日志中读到 commerce_usage_data_v1 事件；真实余额本地不可读（日志不含余额）');
+  }
+  const rem = usage.remaining || {};
+  if (rem.available) {
+    lines.push(`- 剩余额度（${rem.exact ? '豆包「订阅与额度管理」弹窗实读' : '实读基数 + 其后日志消耗扣减（估算）'}）：合计 ${rem.totalRemaining} 点 · 套餐 ${rem.planRemaining} 点 · 赠送 ${rem.giftRemaining} 点${rem.readAt ? ` · 实读于 ${new Date(rem.readAt).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}${rem.estimated ? ' · 扣减部分为本地估算，非服务端实时余额' : ''}`);
+  } else {
+    lines.push('- 剩余额度：尚未读到（在豆包打开「订阅与额度管理」弹窗即可自动实读，不估算）');
   }
   const rs = d.realSample || {};
   if (rs.available && rs.modelKey) {
@@ -3311,7 +3650,7 @@ function buildSessionsSnapshot(selectedSt, pinned, missingId, now = Date.now()) 
   return {
     selectedId, followId: defaultSessionId || (files[0] && files[0].sessionId) || null,
     pinned: !!pinned, missingId: missingId || null, items, count: items.length,
-    note: '多会话常态：每个面板可用 ?session=<id> 固定会话、互不干扰；不带参数时跟随最新活跃会话。',
+    note: '多会话常态：?session=<id> 固定会话、互不干扰；看板打开不带参数时默认固定首个解析到的会话（URL 写入 ?session=<id>），仅显式选择「跟随最新活跃」（?follow=1）时持续跟随；无参 API 请求返回当前默认活跃会话。',
   };
 }
 
@@ -3558,6 +3897,13 @@ const server = http.createServer(async (req, res) => {
       }
       const doubao = buildDoubaoSnapshot(currentDefaultState());
       sendJson(res, 200, { ...out, models: buildDoubaoModelsSnapshot(doubao.model, currentDefaultState()), doubao });
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/quota/refresh') {
+      // 立即同步：只读跑一次 UIA 探针（自带超时），返回最新剩余额度快照；不写豆包、不点击、不联网。
+      loadQuotaAnchor();
+      const probe = quotaProbeEnabled() ? await probeQuotaBalanceOnce() : { ok: false, reason: 'probe-unavailable' };
+      sendJson(res, 200, { ok: !!probe.ok, probed: !!probe.ok, reason: probe.reason || '', remaining: buildQuotaBalanceSnapshot(Date.now()) });
       return;
     }
     if (req.method === 'POST' && u.pathname === '/api/cache/config') {

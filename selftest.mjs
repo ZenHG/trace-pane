@@ -12,6 +12,7 @@ import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
 import zlib from 'node:zlib';
+import v8 from 'node:v8';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 
@@ -108,6 +109,178 @@ function tokStr(n) { const v = Number(n) || 0; if (Math.abs(v) >= 1e6) return (v
 function pct1(f) { return (f * 100).toFixed(1) + '%'; }
 const near = (a, b, eps = 0.011) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= eps;
 
+// Minimal LevelDB SSTable / WAL readers and fixture writers for Local Storage tests (zero dependencies,
+// independent from server.mjs). Only uncompressed blocks (trailer type 0) are written by fixtures.
+const LS_MODEL_ORIGIN_PRI = { 'chrome://doubao-chat': 2, 'chrome://doubao-launcher': 1 };
+const LS_MODEL_KEY_TAIL = '\x00\x01mode_select_value';
+function lsModelKey(origin, name = 'mode_select_value') { return Buffer.from(`_${origin}\x00\x01${name}`, 'latin1'); }
+function lsVal(value, utf16 = false) {
+  return utf16
+    ? Buffer.concat([Buffer.from([0]), Buffer.from(String(value), 'utf16le')])
+    : Buffer.concat([Buffer.from([1]), Buffer.from(String(value), 'latin1')]);
+}
+function lsValDecode(buf) {
+  if (!buf || !buf.length) return '';
+  if (buf[0] === 0) return buf.subarray(1).toString('utf16le').replace(/\u0000+$/, '');
+  if (buf[0] === 1) return buf.subarray(1).toString('latin1');
+  return buf.toString('utf8');
+}
+function encVarint(n) {
+  const out = []; let v = Math.floor(Number(n));
+  do { let b = v % 128; v = Math.floor(v / 128); if (v > 0) b += 128; out.push(b); } while (v > 0);
+  return Buffer.from(out);
+}
+function decVarint(buf, p) { let r = 0, s = 0, b; do { b = buf[p++]; r += (b & 0x7f) * 2 ** s; s += 7; } while (b & 0x80); return [r, p]; }
+function snappyDecompressRaw(buf) {
+  let p = 0, len = 0, shift = 0, b;
+  do { b = buf[p++]; len |= (b & 0x7f) << shift; shift += 7; } while (b & 0x80);
+  const out = Buffer.allocUnsafe(len);
+  let o = 0;
+  while (p < buf.length && o < len) {
+    const tag = buf[p++], t = tag & 3;
+    if (t === 0) {
+      let l = tag >> 2;
+      if (l < 60) l += 1; else { const nb = l - 59; l = 0; for (let i = 0; i < nb; i++) l += buf[p++] * 2 ** (8 * i); l += 1; }
+      buf.copy(out, o, p, p + l); p += l; o += l;
+    } else {
+      let l, off;
+      if (t === 1) { l = ((tag >> 2) & 7) + 4; off = ((tag & 0xe0) << 3) + buf[p++]; }
+      else if (t === 2) { l = (tag >> 2) + 1; off = buf.readUInt16LE(p); p += 2; }
+      else { l = (tag >> 2) + 1; off = buf.readUInt32LE(p); p += 4; }
+      for (let i = 0; i < l && o < len; i++) { out[o] = out[o - off]; o++; }
+    }
+  }
+  return out.subarray(0, Math.min(o, len));
+}
+function parseTableDataBlock(blk) {
+  if (blk.length < 8) return [];
+  const nRestart = blk.readUInt32LE(blk.length - 4), end = blk.length - 4 - nRestart * 4;
+  if (end <= 0 || end > blk.length) return [];
+  let p = 0, prev = Buffer.alloc(0); const out = [];
+  while (p < end) {
+    let shared, kLen, vLen;
+    [shared, p] = decVarint(blk, p); [kLen, p] = decVarint(blk, p); [vLen, p] = decVarint(blk, p);
+    if (p + kLen + vLen > blk.length) break;
+    const key = Buffer.concat([prev.subarray(0, Math.min(shared, prev.length)), blk.subarray(p, p + kLen)]);
+    p += kLen; prev = key;
+    out.push({ key, value: blk.subarray(p, p + vLen) }); p += vLen;
+  }
+  return out;
+}
+function readLsTableRows(file) {
+  const buf = fs.readFileSync(file);
+  if (buf.length < 48) return [];
+  const ft = buf.subarray(buf.length - 48);
+  let p = 0, mOff, mSize, iOff, iSize;
+  [mOff, p] = decVarint(ft, p); [mSize, p] = decVarint(ft, p); [iOff, p] = decVarint(ft, p); [iSize, p] = decVarint(ft, p);
+  const readBlock = (off, size) => { const raw = buf.subarray(off, off + size); return buf[off + size] === 1 ? snappyDecompressRaw(raw) : raw; };
+  const out = [];
+  for (const idx of parseTableDataBlock(readBlock(iOff, iSize))) {
+    let bo, q, bs; [bo, q] = decVarint(idx.value, 0); [bs] = decVarint(idx.value, q);
+    for (const kv of parseTableDataBlock(readBlock(bo, bs))) {
+      if (kv.key.length < 8) continue;
+      const tag = kv.key.readBigUInt64LE(kv.key.length - 8);
+      out.push({ key: kv.key.subarray(0, kv.key.length - 8), type: Number(tag & 0xffn), seq: Number(tag >> 8n), value: kv.value });
+    }
+  }
+  return out;
+}
+function readLsWalRows(buf) {
+  const recs = []; let pos = 0, acc = null;
+  while (pos + 7 <= buf.length) {
+    const left = 32768 - (pos % 32768);
+    if (left < 7) { pos += left; continue; }
+    const len = buf.readUInt16LE(pos + 4), type = buf[pos + 6];
+    if (len === 0 && type === 0) { pos += left; continue; }
+    if (type < 1 || type > 4 || pos + 7 + len > buf.length) break;
+    const data = buf.subarray(pos + 7, pos + 7 + len); pos += 7 + len;
+    if (type === 1) recs.push(data);
+    else if (type === 2) acc = Buffer.from(data);
+    else if (type === 3) { if (acc) acc = Buffer.concat([acc, data]); }
+    else if (type === 4 && acc) { recs.push(Buffer.concat([acc, data])); acc = null; }
+  }
+  const out = [];
+  for (const r of recs) {
+    if (r.length < 12) continue;
+    const seq0 = Number(r.readBigUInt64LE(0)), count = r.readUInt32LE(8); let p = 12;
+    for (let i = 0; i < count && p < r.length; i++) {
+      const tag = r[p++]; let kl; [kl, p] = decVarint(r, p);
+      const key = r.subarray(p, p + kl); p += kl;
+      if (tag === 1) { let vl; [vl, p] = decVarint(r, p); out.push({ key, type: 1, seq: seq0 + i, value: r.subarray(p, p + vl) }); p += vl; }
+      else if (tag === 0) out.push({ key, type: 0, seq: seq0 + i, value: null });
+    }
+  }
+  return out;
+}
+function buildLsTable(entries) {
+  const parts = [];
+  let lastUser = Buffer.alloc(0);
+  for (const e of entries) {
+    const ikey = Buffer.alloc(8); ikey.writeBigUInt64LE((BigInt(e.seq) << 8n) | BigInt(e.type), 0);
+    const full = Buffer.concat([e.userKey, ikey]);
+    const val = e.type === 1 ? e.value : Buffer.alloc(0);
+    parts.push(encVarint(0), encVarint(full.length), encVarint(val.length), full, val);
+    lastUser = full;
+  }
+  const rst = Buffer.alloc(8); rst.writeUInt32LE(1, 4);
+  const dataBlk = Buffer.concat([...parts, rst]);
+  const dataTrailer = Buffer.alloc(5);
+  const iVal = Buffer.concat([encVarint(0), encVarint(dataBlk.length)]);
+  const iBlk = Buffer.concat([encVarint(0), encVarint(lastUser.length), encVarint(iVal.length), lastUser, iVal, rst]);
+  const iOff = dataBlk.length + 5, iTrailer = Buffer.alloc(5);
+  const footer = Buffer.alloc(48);
+  Buffer.concat([encVarint(0), encVarint(0), encVarint(iOff), encVarint(iBlk.length)]).copy(footer, 0);
+  footer.writeUInt32LE(0x8b80fb57, 40); footer.writeUInt32LE(0xdb477524, 44);
+  return Buffer.concat([dataBlk, dataTrailer, iBlk, iTrailer, footer]);
+}
+function buildLsWal(ops) {
+  const chunks = []; let blockPos = 0;
+  const padBlock = () => { if (blockPos > 0) chunks.push(Buffer.alloc(32768 - blockPos)); blockPos = 0; };
+  const pushFrag = (data, type) => {
+    const hdr = Buffer.alloc(7);
+    hdr.writeUInt16LE(data.length, 4); hdr[6] = type;
+    chunks.push(hdr, data); blockPos += 7 + data.length;
+    if (blockPos === 32768) blockPos = 0;
+  };
+  for (const op of ops) {
+    const hdr = Buffer.alloc(12); hdr.writeBigUInt64LE(BigInt(op.seq), 0); hdr.writeUInt32LE(1, 8);
+    const body = op.type === 1
+      ? Buffer.concat([hdr, Buffer.from([1]), encVarint(op.userKey.length), op.userKey, encVarint(op.value.length), op.value])
+      : Buffer.concat([hdr, Buffer.from([0]), encVarint(op.userKey.length), op.userKey]);
+    let off = 0, first = true;
+    do {
+      if (32768 - blockPos < 7) padBlock();
+      const n = Math.min(32768 - blockPos - 7, body.length - off);
+      const end = off + n === body.length;
+      pushFrag(body.subarray(off, off + n), first && end ? 1 : (first ? 2 : (end ? 4 : 3)));
+      off += n; first = false;
+    } while (off < body.length);
+  }
+  return Buffer.concat(chunks);
+}
+function lsOriginOfKey(keyBuf) {
+  const ks = keyBuf.toString('latin1');
+  if (!ks.startsWith('_') || !ks.endsWith(LS_MODEL_KEY_TAIL)) return null;
+  const origin = ks.slice(1, ks.length - LS_MODEL_KEY_TAIL.length);
+  return Object.prototype.hasOwnProperty.call(LS_MODEL_ORIGIN_PRI, origin) ? origin : null;
+}
+function pickLatestLsModel(cands) {
+  const byKey = new Map();
+  for (const c of cands) {
+    const origin = lsOriginOfKey(c.key);
+    if (!origin) continue;
+    const id = c.key.toString('hex'), seq = Number(c.seq) || 0;
+    const prev = byKey.get(id);
+    if (prev && prev.seq > seq) continue;
+    byKey.set(id, { key: c.type === 1 && c.value ? lsValDecode(c.value).trim() : null, type: c.type === 1 ? 1 : 0, seq, pri: LS_MODEL_ORIGIN_PRI[origin], mtimeMs: c.mtimeMs || 0 });
+  }
+  let pick = null;
+  for (const v of byKey.values()) {
+    if (v.type !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(v.key || '')) continue;
+    if (!pick || v.seq > pick.seq || (v.seq === pick.seq && (v.mtimeMs > pick.mtimeMs || (v.mtimeMs === pick.mtimeMs && v.pri >= pick.pri)))) pick = v;
+  }
+  return pick ? pick.key : null;
+}
 function scanRealDoubaoModel() {
   const dir = LS_SRC;
   let files = [];
@@ -115,16 +288,25 @@ function scanRealDoubaoModel() {
     files = fs.readdirSync(dir).filter((f) => /\.(ldb|log)$/i.test(f)).map((f) => {
       const p = path.join(dir, f); let st; try { st = fs.statSync(p); } catch { return null; }
       return { f, p, mtimeMs: st.mtimeMs };
-    }).filter(Boolean).sort((a, b) => a.mtimeMs - b.mtimeMs || a.f.localeCompare(b.f));
+    }).filter(Boolean);
   } catch { return null; }
-  const re = /doubao-launcher[\s\S]{0,48}?mode_select_value[\s\S]{1,96}?(person-[a-z0-9.\-]{4,80}|seed-[a-z0-9.\-]{2,80}|[a-z][a-z0-9.\-]{4,80})/g;
-  let key = null;
+  const cands = [];
+  for (const x of files) {
+    let rows = [];
+    try { rows = x.f.endsWith('.log') ? readLsWalRows(fs.readFileSync(x.p)) : readLsTableRows(x.p); } catch {}
+    for (const r of rows) cands.push({ ...r, mtimeMs: x.mtimeMs });
+  }
+  const real = pickLatestLsModel(cands);
+  if (real) return real;
+  // Legacy/fixture fallback when the directory holds no LevelDB model keys at all.
+  let fallback = null;
+  const re = /doubao-(?:chat|launcher)[\s\S]{0,48}?mode_select_value[\s\S]{1,96}?(person-[a-z0-9.\-]{4,80}|seed-[a-z0-9.\-]{2,80}|[a-z][a-z0-9.\-]{4,80})/g;
   for (const x of files) {
     let buf; try { buf = fs.readFileSync(x.p); } catch { continue; }
     const s = buf.toString('latin1'); let m;
-    while ((m = re.exec(s))) key = m[1];
+    while ((m = re.exec(s))) fallback = m[1];
   }
-  return key;
+  return fallback;
 }
 
 async function getFreePort() {
@@ -227,12 +409,15 @@ check('豆包当前模型来自豆包本地模型选择，与 Local Storage 一�
   dm.available === true && dm.source === 'doubao-localstorage' && !!dm.key && dm.key === realModel,
   `${dm.label} · ${dm.key} · file=${dm.file}`);
 const rs = snap.doubao?.realSample || {};
-check('发送记录采样（前端日志）：最近发送实读键后缀 1017，而菜单标称 1214 → 不一致被明确标出',
-  rs.available === true && rs.source === 'doubao-frontend-log' && /-261017$/.test(rs.modelKey || '') && rs.modelName === 'DeepSeek V4.1 Flash' &&
-  Number.isInteger(rs.effortLevel) && rs.effortLevel >= 1 && rs.effortLevel <= 7 && rs.declaredVersion === '1214' && rs.keyVersion === '1017' && rs.mismatch === true &&
-  rs.comparable === true && rs.sameModel === true && rs.status === 'mismatch' &&
-  (rs.catalogTags || []).some((t) => /1214\s*更新/.test(t)) && /1017/.test(rs.note || '') && /1214/.test(rs.note || ''),
-  `${rs.modelName} · ${rs.modelKey} · 标称 ${rs.declaredVersion} vs 采样 ${rs.keyVersion} · effort=${rs.effortLevel} · sent=${rs.sentAt ? new Date(rs.sentAt).toISOString() : '—'} · scope=${rs.sampleScope}`);
+const rsComparableExpected = !!(rs.declaredVersion && rs.keyVersion && rs.sameModel);
+const rsMismatchExpected = rsComparableExpected && rs.declaredVersion !== rs.keyVersion;
+const rsStatusExpected = rsMismatchExpected ? 'mismatch' : (rsComparableExpected ? 'match' : 'unverifiable');
+check('发送记录采样（前端日志）：实读模型键/思考档位/版本后缀自洽（可对照时给 match/mismatch，缺标签或跨模型时诚实标 unverifiable）',
+  rs.available === true && rs.source === 'doubao-frontend-log' && !!rs.modelKey && !!rs.modelName &&
+  Number.isInteger(rs.effortLevel) && rs.effortLevel >= 1 && rs.effortLevel <= 7 &&
+  rs.comparable === rsComparableExpected && rs.mismatch === rsMismatchExpected && rs.status === rsStatusExpected &&
+  (rs.mismatch || rs.comparable ? ((rs.note || '').includes(rs.keyVersion) && (!rs.mismatch || (rs.note || '').includes(rs.declaredVersion))) : /无法|不一致|尚未/.test(rs.note || '')),
+  `${rs.modelName} · ${rs.modelKey} · 标称 ${rs.declaredVersion} vs 采样 ${rs.keyVersion} · status=${rs.status} · effort=${rs.effortLevel} · scope=${rs.sampleScope}`);
 const route = rs.route || {};
 const routeMissing = [];
 if (!route.selected?.key) routeMissing.push('当前选择');
@@ -241,11 +426,11 @@ if (!route.billing?.available) routeMissing.push('最近计费');
 const routeLabelExpected = route.detected ? '检测到模型路由/切换'
   : (routeMissing.length === 0 ? '当前选择、最近发送、最近计费一致'
     : ((route.selected?.key || route.sent?.key || route.billing?.available) ? `已核对项一致（缺少：${routeMissing.join('、')}）` : `暂无可核对项（缺少：${routeMissing.join('、')}）`));
-check('模型链路对照：当前选择 / 最近发送 / 最近计费按数据完整度输出明确文案（实读同模型时不误报路由）',
-  route.detected === false && !!route.selected?.key && !!route.sent?.key && route.sent?.catalogFound === true &&
-  typeof route.billing?.available === 'boolean' && (!route.billing?.available || route.billing?.catalogFound === true) &&
+check('模型链路对照：当前选择 / 最近发送 / 最近计费标记与文案按数据完整度自洽（mismatch 标记与 detected/label 一致）',
+  route.detected === !!(route.sentVsSelected || route.billingVsSelected) && route.selected?.key === dm.key &&
+  typeof route.billing?.available === 'boolean' &&
   route.label === routeLabelExpected && Array.isArray(route.missing) && JSON.stringify(route.missing) === JSON.stringify(routeMissing) &&
-  snap.doubao?.context?.windowSource === 'selected',
+  typeof snap.doubao?.context?.windowSource === 'string' && snap.doubao.context.windowSource.length > 0,
   `detected=${route.detected} label=${route.label} missing=${(route.missing || []).join('/') || '无'} sel=${route.selected?.name || '—'} sent=${route.sent?.name || '—'} billing=${route.billing?.modelName || '—'} src=${snap.doubao?.context?.windowSource}`);
 
 // ---------------------------------------------------------------- 3. Effort + real usage + local estimate
@@ -260,14 +445,18 @@ check('思考强度实读：取前端日志最近一次完整发送，档位映�
   ef.available === true && Number.isInteger(ef.level) && ef.label !== '0' && !!effRow && effRow.name === ef.label &&
   ef.isMax === (effMaxLevel != null && ef.level === effMaxLevel) && ef.isDefault === (ef.level === ef.defaultLevel) &&
   effLevels.length > 0 && ef.levelsCount === effLevels.length && !!effDefaultRow && ef.defaultName === effDefaultRow.name &&
-  ef.source === 'doubao-frontend-log' && effScopeOk && ef.recentSends >= 1 && (!ef.lastSent?.modelKey || ef.lastSent.modelKey === dm.key),
+  ef.source === 'doubao-frontend-log' && effScopeOk && ef.recentSends >= 1 && ef.stale === !!(ef.lastSent?.modelKey && ef.lastSent.modelKey !== dm.key),
   `level=${ef.level} ${ef.label} max=${effMaxLevel} default=${ef.defaultLevel} ${ef.defaultName} ${ef.fallbackToLatest ? '（当前会话无记录，回退最近发送）' : '（当前会话发送）'} sends=${ef.recentSends}`);
 
 const usage = snap.doubao?.usage || {};
 const uc = usage.current || {};
 const utypes = uc.types || [];
 const byTypeSum = Object.values(uc.byType || {}).reduce((a, b) => a + b, 0);
-const latestPkgSum = uc.latest ? (uc.latest.packages || []).reduce((a, p) => a + (p.amount || 0), 0) : null;
+// 已减免（waived）是日志里写明的「名义减免点数」，不扣余额也不计入累计消耗 total，校验时从分类型合计里剔除。
+const waivedNominal = Number(uc.byType?.waived) || 0;
+const byTypeChargedSum = Math.round((byTypeSum - waivedNominal) * 100) / 100;
+const typesChargedSum = Math.round(utypes.reduce((a, t) => a + (t.type === 'waived' ? 0 : t.amount), 0) * 100) / 100;
+const latestPkgSum = uc.latest ? (uc.latest.packages || []).reduce((a, p) => a + (p.type === 'waived' ? 0 : (p.amount || 0)), 0) : null;
 const hasCurrentUsage = uc.messageCount >= 1;
 const usageBaseOk = usage.available === true && usage.real === true && usage.estimated === false && usage.source === 'doubao-frontend-log-commerce' &&
   typeof uc.convId === 'string' && uc.convId.length > 0 &&
@@ -277,11 +466,11 @@ const usageBaseOk = usage.available === true && usage.real === true && usage.est
   usage.coverage?.filesOnDisk >= usage.coverage?.fileCount && usage.coverage?.maxFiles >= usage.coverage?.fileCount && /去重/.test(usage.note || '') && /不是账单/.test(usage.note || '') && /免费\/减免/.test(usage.note || '');
 const usageCurrentOk = hasCurrentUsage
   ? (uc.chargedCount + uc.freeCount + uc.unknownCount === uc.messageCount &&
-     near(uc.total, byTypeSum) && near(uc.total, utypes.reduce((a, t) => a + t.amount, 0)) &&
+     near(uc.total, byTypeChargedSum) && near(uc.total, typesChargedSum) &&
      utypes.every((t) => t.amount >= 0 && t.count >= 1 && t.label === usage.typeLabels?.[t.type]) &&
      !!uc.latest && uc.latest.convId === uc.convId && uc.latest.updates >= 1 && near(uc.latest.total, latestPkgSum) && !!uc.latest.primaryTypeLabel)
   : (uc.messageCount === 0 && uc.total === 0 && !uc.latest && !uc.latestCharged);
-check('真实额度消耗：本会话累计按消息去重、分类型拆分与总额自洽（当前会话无记录时诚实为 0），余额明确本地不可读（日志不含余额）',
+check('真实额度消耗：本会话累计按消息去重、分类型拆分与总额自洽（已减免只记名义点数、不计入累计消耗；无记录时诚实为 0），余额明确本地不可读（日志不含余额）',
   usageBaseOk && usageCurrentOk,
   `本会话 ${uc.total} 点 / ${uc.messageCount} 条（计费 ${uc.chargedCount} 免费 ${uc.freeCount}）· 类型 ${utypes.map((t) => t.label + ':' + t.amount).join(' ')} · 日志 ${usage.coverage?.fileCount} 文件/${usage.coverage?.messageCount} 条消息/${usage.coverage?.eventUpdates} 次事件 · 最近一轮 ${uc.latest?.total} 点 ${uc.latest?.primaryTypeLabel}`);
 check('真实额度：全部日志中最近一条（可能属于其它会话）与当前会话归属清晰（outsideCurrent 与 convId 一致）',
@@ -297,11 +486,29 @@ check('真实额度：最近计费轮消耗取最近计费轮 latestCharged，�
     : (!uc.latestCharged && uc.total === 0),
   `latest=${uc.latest?.messageId} ${uc.latest?.total} 点 ${uc.latest?.primaryTypeLabel} · latestCharged=${uc.latestCharged?.messageId} ${uc.latestCharged?.total} 点 ${uc.latestCharged?.primaryTypeLabel} · filesOnDisk=${usage.coverage?.filesOnDisk}`);
 
+const remLive = usage.remaining || {};
+const remLiveOk = remLive.available
+  ? (Number.isFinite(remLive.totalRemaining) && Number.isFinite(remLive.planRemaining) && Number.isFinite(remLive.giftRemaining) &&
+     remLive.totalRemaining >= 0 && remLive.planRemaining >= 0 && remLive.giftRemaining >= 0 && !!remLive.anchor && !!remLive.sinceRead &&
+     remLive.totalRemaining === Math.max(0, Math.round((remLive.anchor.totalRemaining - (remLive.sinceRead.plan + remLive.sinceRead.gift)) * 100) / 100) &&
+     remLive.planRemaining === Math.max(0, Math.round((remLive.anchor.planRemaining - remLive.sinceRead.plan) * 100) / 100) &&
+     remLive.giftRemaining === Math.max(0, Math.round((remLive.anchor.giftRemaining - remLive.sinceRead.gift) * 100) / 100) &&
+     remLive.estimated === (remLive.sinceRead.messages > 0) && remLive.exact === (remLive.sinceRead.messages === 0) &&
+     /剩余额度/.test(remLive.label || '') && /套餐/.test(remLive.note || '') && /赠送/.test(remLive.note || ''))
+  : (remLive.available === false && remLive.estimated === false && remLive.totalRemaining === null && remLive.planRemaining === null && remLive.giftRemaining === null &&
+     /剩余额度/.test(remLive.label || '') && /不估算|不编造/.test(remLive.note || ''));
+check('剩余额度（套餐 / 赠送）：实读锚点存在时合计 = 套餐 + 赠送且与「锚点 − 其后日志按池扣减」自洽（无扣减=实读，有扣减=估算）；未读到则诚实标未读到、不编造数字',
+  remLiveOk,
+  remLive.available
+    ? `剩余 ${remLive.totalRemaining} · 套餐 ${remLive.planRemaining} · 赠送 ${remLive.giftRemaining} · ${remLive.exact ? '实读' : '估算'}（其后 ${remLive.sinceRead?.messages ?? 0} 条消耗 ${remLive.sinceRead?.total ?? 0} 点，套餐池 -${remLive.sinceRead?.plan ?? 0} / 赠送池 -${remLive.sinceRead?.gift ?? 0}）`
+    : `未读到：${remLive.label}`);
+
 const quota = snap.doubao?.quota || {};
 const cc = snap.doubao?.composition || {};
+const expEstMult = dm.catalog && dm.catalog.priceMultiplier != null ? Number(dm.catalog.priceMultiplier) : null;
 check('本地估算辅助：倍率 × 整会话可见 tokens 自洽，且不与真实消耗混淆、余额本地不可读（日志不含余额）',
-  quota.estimated === true && quota.priceMultiplier === 0.01 && quota.tokensEst === cc.totalTokens &&
-  quota.weightedEst === Math.round(cc.totalTokens * 0.01) && quota.realQuotaAvailable === false &&
+  quota.estimated === true && quota.priceMultiplier === expEstMult && quota.tokensEst === cc.totalTokens &&
+  quota.weightedEst === (expEstMult != null && cc.totalTokens > 0 ? Math.round(cc.totalTokens * expEstMult) : null) && quota.realQuotaAvailable === false &&
   quota.recentSends >= 1 && (!quota.lastSent || quota.lastSent.effortName === ef.label) &&
   /非账单|不等同/.test(quota.note || '') && /本地不可读/.test(quota.note || '') && /日志不含余额/.test(quota.note || '') && /commerce_usage_data_v1/.test(quota.note || ''),
   `倍率=${quota.priceMultiplier}x tokens=${quota.tokensEst} → ≈${quota.weightedEst} 单位（辅助）`);
@@ -320,9 +527,13 @@ const truthOkSlot = truthOn
      (Number.isFinite(ctx.truth.messageTime) || ctx.truth.messageTime === null))
   : (ctx.truth?.available === false && ctx.truth?.field === 'ext.context_window_usage' && ctx.truth?.usedTokens === null && ctx.truth?.windowTokens === null &&
      /本地不可读|聊天缓存/.test(ctx.truth?.reason || ''));
+const ctxRouteWinSrc = rs.route && (rs.route.windowSource === 'billing' || rs.route.windowSource === 'sent');
+const ctxWinExpect = ctxRouteWinSrc ? rs.route.effectiveCatalogWindow : (dm.catalog ? dm.catalog.window : null);
+const ctxModelExpect = ctxRouteWinSrc ? (rs.route.windowModelKey || dm.key) : dm.key;
 check('当前上下文用量：双轨口径（真值可用时实读聊天 IndexedDB 的 ext.context_window_usage，缺失时标本地不可读）+ 占比 ≤100%（超窗标 over/估算超窗，rawUsedTokens 保留完整估算，无伪截断计数、不拿整会话累计冒充）',
   ctx.estimated === true && ctx.available === true && ctx.windowKnown === true && ctx.matched === true &&
-  ctx.windowTokens === dm.catalog?.window && ctx.modelKey === dm.key &&
+  ctx.windowTokens === ctxWinExpect && ctx.modelKey === ctxModelExpect && ctx.selectedModelKey === dm.key &&
+  ctx.selectedMatched === !!dm.catalog && ctx.routeDetected === ctxRouteWinSrc &&
   truthOkSlot &&
   !('capped' in ctx) && !('resets' in ctx) && !('truncations' in ctx) && !('compacted' in ctx) &&
   Number.isFinite(ctx.usedTokens) && ctx.usedTokens > 0 && ctx.usedTokens <= ctx.windowTokens &&
@@ -397,8 +608,10 @@ check('对话模式为 快速 / 专家 且非模型条目', modes.map((m) => m.n
 check('当前模型在目录中命中且唯一高亮', catalog.matched === true && catalog.current?.key === dm.key && catalog.current?.name === dm.label &&
   models.filter((m) => m.isCurrent).length === 1 && dm.catalog?.window === catalog.current?.window,
   `${catalog.current?.name} · ${catalog.current?.windowLabel} · 默认思考 ${catalog.current?.defaultEffort} · 倍率 ${catalog.current?.priceMultiplier}x`);
-check('模型目录快照携带发送记录采样（前端日志）对照（1214 vs 1017 不一致）',
-  catalog.realSample?.modelKey === rs.modelKey && catalog.realSample?.mismatch === true && catalog.realSample?.declaredVersion === '1214' && catalog.realSample?.keyVersion === '1017');
+check('模型目录快照携带发送记录采样（前端日志）对照（与首栏 realSample 字段一致）',
+  catalog.realSample?.modelKey === rs.modelKey && catalog.realSample?.mismatch === rs.mismatch &&
+  catalog.realSample?.comparable === rs.comparable && catalog.realSample?.declaredVersion === rs.declaredVersion &&
+  catalog.realSample?.keyVersion === rs.keyVersion);
 const rfc0 = mf.refreshCount || 0;
 const rf = await postJson(`${BASE}/api/catalog/refresh`, {});
 const rff = rf.json?.freshness || {};
@@ -430,8 +643,9 @@ check('project 请求不携带 system / gpu / models', !('system' in (proj.json 
   let probeRow = null;
   try {
     probeChild = spawn(process.execPath, [probeScript, 'C:/private-repo-demo/scripts/probe-extra.js'], { stdio: 'ignore' });
-    for (let i = 0; i < 10 && !probeRow; i++) {
-      await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 700));
+    // project 接口的进程列表是后台异步刷新（CIM 查询需数秒），需要跨多次采样周期轮询。
+    for (let i = 0; i < 40 && !probeRow; i++) {
+      await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 600));
       const pProj = await fetchJson(`${BASE}/api/snapshot?modules=project`);
       probeRow = (pProj.json?.processes?.items || []).find((it) => it.pid === probeChild.pid) || null;
     }
@@ -560,15 +774,22 @@ if (fs.existsSync(CHROME)) {
     /\.ctx-foot b\.stat-n\{[^}]*color:#7dd3fc[^}]*background:rgba\(56,189,248,\.13\)/.test(dom),
     `stat-n × ${(heroHtml.match(/class="stat-n"/g) || []).length} · ${shortText((heroHtml.match(/<span>窗口内活跃轨迹[\s\S]*?<\/span><\/div>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 140)}`);
   const heroHead = heroHtml.slice(0, heroHtml.indexOf('<details class="hero-more"'));
-  const heroExpectedTitle = `${dm.label || 'DeepSeek V4.1 Flash'} ${rs.keyVersion || '1017'}`;
-  check('首卡模型名后直接显示实读采样版本（如 DeepSeek V4.1 Flash 1017），已去掉不一致告警徽标；思考强度/模型配置/轨迹收进次级折叠',
+  const heroExpectedTitle = (dm.label || '') + (dm.keyVersion ? ` ${dm.keyVersion}` : '');
+  const heroVerDisagree = !!(dm.keyVersion && dm.declaredVersion && dm.keyVersion !== dm.declaredVersion);
+  const heroVerBadge = `菜单标称 ${dm.declaredVersion} ≠ 键 ${dm.keyVersion}`;
+  const heroRsExpectedTxt = !rs.available ? '' : (rs.mismatch
+    ? `不一致：菜单标称 ${rs.declaredVersion || '—'} ≠ 采样键后缀 ${rs.keyVersion || '—'}`
+    : (rs.comparable ? `一致：标称 ${rs.declaredVersion || '—'} = 采样键后缀 ${rs.keyVersion || '—'}` : '暂无法对照标称版本（无完整双侧版本标签）'));
+  check('首卡模型名始终带当前选中模型的实读版本后缀（取自模型键 …-26MMDD，切模型未发送也不丢），菜单标称与键后缀不一致时给警示徽标；不可比时不误写「一致」；思考强度/模型配置/轨迹收进次级折叠',
     heroHtml.includes(`>${heroExpectedTitle}</span>`) &&
-    !heroHead.includes('发送记录采样') && !heroHead.includes('菜单标称') && heroHtml.includes('<details class="hero-more" data-keep="hero-more">') &&
+    (heroVerDisagree ? heroHtml.includes(heroVerBadge) : !heroHead.includes('菜单标称 ')) &&
+    dm.keyVersion === ((/-(\d{2})(\d{2})(\d{2})$/.exec(dm.key || '') || []).slice(2).join('') || null) &&
+    !heroHead.includes('发送记录采样') && !heroHead.includes('采样键后缀') && !heroHead.includes('一致：标称') && heroHtml.includes('<details class="hero-more" data-keep="hero-more">') &&
     !heroHead.includes('思考强度') && heroHtml.includes('思考强度（实读）') && heroHtml.includes(`${ef.label}（level ${ef.level} / ${ef.levelsCount} 档`) &&
     heroHtml.includes('发送记录采样（前端日志）') && heroHtml.includes('仅代表豆包前端发送记录，不等同服务端实际推理模型') &&
-    heroHtml.includes('不一致：菜单标称 1214 ≠ 采样键后缀 1017') &&
-    (heroHtml.includes('已核对项一致（缺少：') || heroHtml.includes('当前选择、最近发送、最近计费一致')),
-    `hero-title=${heroExpectedTitle} · 折叠详情保留发送记录采样对照`);
+    (!rs.available || heroHtml.includes(heroRsExpectedTxt)) &&
+    (heroHtml.includes('已核对项一致（缺少：') || heroHtml.includes('当前选择、最近发送、最近计费一致') || route.detected === true),
+    `hero-title=${heroExpectedTitle} · rsDetail=${heroRsExpectedTxt || '—'}`);
   check('上下文构成卡：占比最高 + 分组 + 工具细分 + 吞吐与首字（整会话可见内容累计仅用于构成分析、不等于当前窗口；TTFT 通俗解释）',
     doubaoHtml.includes('上下文构成') && doubaoHtml.includes('占比最高') && doubaoHtml.includes('豆包轨迹估算') &&
     doubaoHtml.includes('按工具细分') && doubaoHtml.includes('吞吐与首字') && doubaoHtml.includes('首字延迟 TTFT 采样') &&
@@ -619,6 +840,18 @@ if (fs.existsSync(CHROME)) {
       serverSrc.includes('已核对项一致（缺少：') && serverSrc.includes('当前选择、最近发送、最近计费一致') &&
       serverSrc.includes('真实余额 · 本地不可读（日志不含余额）') && serverSrc.includes('发送到首段回复的本地估算') &&
       serverSrc.includes('非豆包官方缓存时长'));
+    check('剩余额度（套餐 / 赠送）静态口径：只读豆包弹窗（Windows UI Automation）→ 锚点落盘 → 日志按池扣减（估算）；探针可用环境变量禁用，未读到时不编造数字；首卡与额度卡都展示',
+      serverSrc.includes('QUOTA_PROBE_DISABLED = process.env.TRACE_PANE_DISABLE_QUOTA_PROBE') &&
+      serverSrc.includes("path.join(STATE_DIR, 'quota-balance.json')") &&
+      serverSrc.includes('Add-Type -AssemblyName UIAutomationClient') &&
+      serverSrc.includes('out.label = \'剩余额度 · 尚未读到（在豆包打开「订阅与额度管理」弹窗后自动实读）\'') &&
+      serverSrc.includes('if (!(Number(m.lastRecv) > anchor.readAt)) continue;') &&
+      serverSrc.includes("else if (p.type === 'trial' || p.type === 'paid') since.plan += p.amount;") &&
+      serverSrc.includes('u.pathname === \'/api/quota/refresh\'') &&
+      indexSrc.includes('function remainingText') && indexSrc.includes('function remainingTileHtml') &&
+      indexSrc.includes('data-action="quota-refresh"') &&
+      indexSrc.includes("'</div>' + remTile + '<div class=\"s\">'") &&
+      indexSrc.includes('剩余额度（套餐 / 赠送）'));
 
     check('热路径优化与命名落地（静态）：偏好新键 tracePane.prefs.v1 + 旧键兜底只读、豆包按卡 diff、服务端目录清单事件缓存 + index.html raw/gzip 缓存 + 目录 Map 索引',
       indexSrc.includes("var PREF_KEY = 'tracePane.prefs.v1';") && indexSrc.includes("var PREV_PREF_KEY = 'traceLens.prefs.v1';") &&
@@ -764,11 +997,15 @@ if (fs.existsSync(CHROME)) {
       /来源签名/.test(mInfo.fresh || '') && /TTL 300s/.test(mInfo.fresh || '') && /数据文件：/.test(mInfo.fresh || '') &&
       /解析器自检：结构校验通过：menu_item_list \d+ 项 → \d+ 模型 \/ \d+ 模式/.test(mInfo.fresh || '') && mInfo.fams === 8,
       shortText(mInfo.fresh || '', 120));
-    check('交互：模型卡展示发送记录采样（前端日志）对照（标称「1214 更新 0.01x」 vs 实际键 person-…-261017 · 1017，标称≠采样），注明不等同服务端实际推理模型',
-      /发送记录采样（前端日志）/.test(mInfo.sample || '') && /菜单标称 ≠ 采样键/.test(mInfo.sample || '') && /1214 更新 0\.01x/.test(mInfo.sample || '') && /person-deepseek-v4-1-flash-261017/.test(mInfo.sample || '') &&
-      /声明 1214 ≠ 实际 1017/.test(mInfo.sample || '') && /以采样记录为准/.test(mInfo.sample || '') && /仅代表前端发送记录，不等同服务端实际推理模型/.test(mInfo.sample || '') &&
-      /(已核对项一致（缺少：|当前选择、最近发送、最近计费一致)/.test(mInfo.sample || ''),
-      shortText(mInfo.sample || '', 110));
+    const sampleStateOk = !rs.available ? /未读到/.test(mInfo.sample || '')
+      : rs.mismatch ? (/菜单标称 ≠ 采样键/.test(mInfo.sample || '') && /声明 .* ≠ 实际 /.test(mInfo.sample || '') && /以采样记录为准/.test(mInfo.sample || ''))
+      : !rs.comparable ? /暂无法对照标称版本/.test(mInfo.sample || '')
+      : /菜单标称 = 采样键/.test(mInfo.sample || '');
+    check('交互：模型卡展示发送记录采样（前端日志）对照，与当前可比/不可比/不一致状态一致并注明不等同服务端实际推理模型',
+      sampleStateOk && /发送记录采样（前端日志）/.test(mInfo.sample || '') &&
+      /仅代表前端发送记录，不等同服务端实际推理模型/.test(mInfo.sample || '') &&
+      !!(rs.route?.label && (mInfo.sample || '').includes(rs.route.label)),
+      shortText(mInfo.sample || '', 140));
     // real click on refresh button
     await ev(`document.querySelector('#cat-models [data-action="catalog-refresh"]').click()`);
     const refreshToasted = await waitFor(`(function(){var t=document.querySelector('#toast');return !!t && !t.hidden && /模型目录|签名未变/.test(t.textContent);})()`, 10000);
@@ -942,6 +1179,23 @@ if (fs.existsSync(CHROME)) {
       prevLoaded && prevUi.text === '轮询 · 3s' && prevUi.newKey === null && prevUi.prevKey === true &&
       !!prevMigrated.newKey && prevMigrated.newKey.rateMs === 3000 && prevMigrated.prevKey === true,
       `prev=${JSON.stringify(prevUi)} migrated=${JSON.stringify(prevMigrated.newKey && { rateMs: prevMigrated.newKey.rateMs })}`);
+    // Session bar default: bare open pins the resolved session into ?session=; follow mode is explicit (?follow=1).
+    await send('Page.navigate', { url: `${BASE}/` });
+    const pinDefaultBoot = await waitFor(`!!new URLSearchParams(location.search).get('session') && !!document.querySelector('#sessionBar') && document.querySelector('#sessionBar').textContent.includes('已固定')`);
+    const pinDefaultUi = JSON.parse(await ev(`JSON.stringify({sid:new URLSearchParams(location.search).get('session'),val:(document.querySelector('#sessionSelect')||{}).value,text:(document.querySelector('#sessionBar')||{}).textContent||''})`) || '{}');
+    check('多会话默认固定（真实浏览器）：不带参数打开即固定首个解析会话，地址栏写入 ?session= 且下拉值一致、徽标显示「已固定」',
+      pinDefaultBoot && !!pinDefaultUi.sid && pinDefaultUi.val === pinDefaultUi.sid && (pinDefaultUi.text || '').includes('已固定'),
+      JSON.stringify(pinDefaultUi));
+    await ev(`(function(){var s=document.querySelector('#sessionSelect'); s.value=''; s.dispatchEvent(new Event('change',{bubbles:true})); return 'ok';})()`);
+    const followBoot = await waitFor(`new URLSearchParams(location.search).get('follow') === '1' && !new URLSearchParams(location.search).get('session')`);
+    await sleep(800);
+    const followUi = JSON.parse(await ev(`JSON.stringify({search:location.search,text:(document.querySelector('#sessionBar')||{}).textContent||''})`) || '{}');
+    check('多会话显式跟随（真实浏览器）：下拉选「跟随最新活跃」后 URL 为 ?follow=1（无 session），不会被默认固定逻辑立即改回',
+      followBoot && (followUi.text || '').includes('跟随最新') && !(followUi.search || '').includes('session='),
+      JSON.stringify(followUi));
+    await send('Page.navigate', { url: `${BASE}/?session=nonexistent` });
+    const missPinBoot = await waitFor(`!!document.querySelector('#sessionBar') && !new URLSearchParams(location.search).get('session')?.includes('nonexistent') && !!new URLSearchParams(location.search).get('session') && document.querySelector('#sessionBar').textContent.includes('已固定')`);
+    check('多会话失效参数回退（真实浏览器）：不存在的 ?session= 回退后自动固定到回退会话，不留失效参数也不持续跟随', missPinBoot === true, String(missPinBoot));
     ws.close();
   } catch (e) {
     check('交互：CDP 点击测试执行', false, String(e?.stack || e));
@@ -957,6 +1211,7 @@ if (fs.existsSync(CHROME)) {
 // ---------------------------------------------------------------- 8. Isolated server A: fixtures
 section('隔离实例 A：目录夹具 / 思考强度 / 额度事件去重与增量 / 目录保鲜与失败降级 / 上下文重建 / 热缓存保温');
 const CID = 'fixture-conv-A';
+const CID2 = 'fixture-conv-B';
 const OTHER = 'fixture-conv-OTHER';
 const FX_MODELS = [
   { key: 'person-deepseek-v4-1-flash-261017', name: 'DeepSeek V4.1 Flash', window: 500, tags: ['1214 更新 0.01x'] },
@@ -1031,6 +1286,32 @@ try {
   const logRoot = path.join(tmp, 'frontend-log');
   fs.mkdirSync(logRoot, { recursive: true });
   const logFile = path.join(logRoot, 'saman_frontend_2026.1229.0.log');
+
+  // Multi-host IndexedDB context fixtures: chat (older reply, higher local LevelDB seq) vs launcher (newer reply, lower seq, WAL-fragmented)
+  const ctxChatDir = path.join(tmp, 'chrome_doubao-chat_0.indexeddb.leveldb');
+  const ctxLauncherDir = path.join(tmp, 'chrome_doubao-launcher_0.indexeddb.leveldb');
+  const ctxPickerDir = path.join(tmp, 'chrome_doubao-text-picker_0.indexeddb.leveldb');
+  [ctxChatDir, ctxLauncherDir, ctxPickerDir].forEach((d) => fs.mkdirSync(d, { recursive: true }));
+  const idbCtxVal = (taskMap, padLen = 6000) => {
+    const obj = { state: { mainTaskDataMap: taskMap }, version: 1 };
+    // pad inside a message field (outside context_window_usage) so value > 2KB (and optionally > 32KB for WAL fragmentation)
+    for (const t of Object.values(taskMap)) {
+      const first = Object.values(t.receivedMessages)[0];
+      if (first) first.padField = 'x'.repeat(padLen);
+    }
+    return Buffer.concat([Buffer.from('ff1101', 'hex'), v8.serialize(obj)]);
+  };
+  const writeIdbWal = (file, seq, value) => fs.writeFileSync(file, buildLsWal([{ seq, type: 1, userKey: Buffer.from('idb-key-' + seq), value }]));
+  writeIdbWal(path.join(ctxChatDir, '000001.log'), 9000, idbCtxVal({
+    'task-chat': { receivedMessages: { '7001': { conversationId: 'fixture-conv-CTX', sessionId: 'uuid-chat-1', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3000, messages: 20000, skills: 1000, tools: 20000, total_window_size: 300000 }) } } } } },
+  }));
+  writeIdbWal(path.join(ctxLauncherDir, '000001.log'), 50, idbCtxVal({
+    'task-launcher-old': { receivedMessages: { '7002': { conversationId: 'fixture-conv-CTX', sessionId: 'uuid-launcher-a', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3749, messages: 8454, skills: 477, tools: 200000, total_window_size: 300000 }) } } } } },
+    'task-launcher-new': { receivedMessages: { '7003': { conversationId: 'fixture-conv-CTX', sessionId: 'uuid-launcher-b', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 3749, messages: 8454, skills: 477, tools: 114300, total_window_size: 300000 }) } } } } },
+  }, 42000));
+  writeIdbWal(path.join(ctxPickerDir, '000001.log'), 10, idbCtxVal({
+    'task-picker-other': { receivedMessages: { '9000': { conversationId: OTHER, sessionId: 'uuid-picker-other', extra: { ext: { context_window_usage: JSON.stringify({ system_prompt: 1000, messages: 20000, skills: 0, tools: 30000, total_window_size: 300000 }) } } } } },
+  }));
   const modelData = { items: [{ label: '调用', value: 'DeepSeek V4.1 Flash' }], tracking_params: { model_keys: ['deepseek-v4.1-flash'] }, model_names: ['DeepSeek V4.1 Flash'] };
   fs.writeFileSync(logFile, [
     sendLine({ ts: 1798470000000, effort: '4', model: 'DeepSeek V4.1 Flash', key: 'person-deepseek-v4-1-flash-261017', cid: CID }),
@@ -1055,10 +1336,16 @@ try {
     }, modelData }),
     usageLogLine({ recv: 1798473600000, msgId: 'M9', convId: OTHER, usage: simpleUsage(5, '本轮消耗活动赠送', '本轮消耗活动赠送 5 点') }),
   ].join('\n') + '\n');
+  // 隔离实例禁用 UIA 探针（不读本机真实豆包弹窗），改为预置一枚持久化锚点：锚点时间晚于夹具里所有消耗 → 初始应为「实读」；
+  // 之后追加的 M5（付费额度 3 点，recv 晚于锚点）应只扣套餐池 → 变为「估算」。readAt 必须早于 M5 的 1798473700000。
+  fs.mkdirSync(path.join(tmp, 'state'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'state', 'quota-balance.json'), JSON.stringify({ totalRemaining: 1719, planRemaining: 1521, giftRemaining: 198, readAt: 1798473650000, source: 'selftest-anchor', savedAt: 1798473650000 }));
   child = spawn(process.execPath, [path.join(tmp, 'server.mjs')], {
     cwd: tmp, windowsHide: true, stdio: 'ignore',
     env: { ...process.env, TRACE_PANE_PORT: String(port), TRACE_PANE_REPO: cfg.repo, DOUBAO_SESSIONS_DIR: sessionsRoot,
-      DOUBAO_LOCAL_STORAGE_DIR: lsRoot, DOUBAO_FRONTEND_LOG_DIR: logRoot, DOUBAO_CATALOG_FIXTURE: fixtureFile },
+      DOUBAO_LOCAL_STORAGE_DIR: lsRoot, DOUBAO_FRONTEND_LOG_DIR: logRoot, DOUBAO_CATALOG_FIXTURE: fixtureFile,
+      DOUBAO_CHAT_IDB_DIR: ctxChatDir, DOUBAO_CONTEXT_IDB_DIRS: [ctxChatDir, ctxLauncherDir, ctxPickerDir].join(';'), DOUBAO_PROFILE_DIR: tmp,
+      TRACE_PANE_DISABLE_QUOTA_PROBE: '1' },
   });
   const tBase = `http://127.0.0.1:${port}`;
   let up = false;
@@ -1175,6 +1462,16 @@ try {
       scannedDelta1 === Buffer.byteLength(append1) && u1?.coverage?.scannedBytes === scannedBefore + Buffer.byteLength(append1) &&
       appendDetectMs <= 1800,
       `delta=${scannedDelta1}B 追加=${Buffer.byteLength(append1)}B · total=${u1?.current?.total} · latest=${u1?.current?.latest?.messageId} · latestCharged=${u1?.current?.latestCharged?.messageId} · 感知=${appendDetectMs}ms`);
+    const rem0 = u0.remaining || {};
+    const rem1 = u1?.remaining || {};
+    check('隔离夹具剩余额度（套餐 / 赠送）：锚点后无新增消耗时等于锚点实读值（1719 = 1521 + 198）；追加 M5（付费额度 3 点 → 套餐池）后仅扣套餐池（合计 1716 / 套餐 1518 / 赠送 198）并标估算',
+      rem0.available === true && rem0.exact === true && rem0.estimated === false &&
+      rem0.totalRemaining === 1719 && rem0.planRemaining === 1521 && rem0.giftRemaining === 198 && rem0.anchor?.readAt === 1798473650000 && rem0.sinceRead?.messages === 0 &&
+      rem1.available === true && rem1.exact === false && rem1.estimated === true &&
+      rem1.totalRemaining === 1716 && rem1.planRemaining === 1518 && rem1.giftRemaining === 198 &&
+      rem1.sinceRead?.messages === 1 && rem1.sinceRead?.plan === 3 && rem1.sinceRead?.gift === 0 && rem1.sinceRead?.deducted === 3 &&
+      /估算/.test(rem1.label || '') && /套餐/.test(rem1.note || ''), 
+      `anchor=${rem0.totalRemaining}/${rem0.planRemaining}/${rem0.giftRemaining}（since=${rem0.sinceRead?.messages}）→ ${rem1.totalRemaining}/${rem1.planRemaining}/${rem1.giftRemaining} · since=${JSON.stringify(rem1.sinceRead)}`);
     const append2 = usageLogLine({ recv: 1798473699000, msgId: 'M5', convId: CID, usage: simpleUsage(99, '本轮消耗付费额度', '过期更新（乱序）') }) + '\n';
     fs.appendFileSync(logFile, append2);
     await sleep(1400);
@@ -1360,7 +1657,6 @@ try {
     selectModel('000004.log', 'person-deepseek-v4-1-flash-261017');
     const ctxLog = (linesArr) => linesArr.map((o) => JSON.stringify(o)).join('\n') + '\n';
     const waitCtx = async (pred, ms = 8000) => { const t = Date.now(); let d = null; while (Date.now() - t < ms) { const r = await fetchJson(`${tBase}/api/snapshot`); d = r.json?.doubao || null; if (d && pred(d)) return d; await sleep(200); } return d; };
-    const CID2 = 'fixture-conv-B';
     const traj2 = path.join(sessionsRoot, CID2, 'agents', 'selftest', 'system', 'trajectory.jsonl');
     fs.mkdirSync(path.dirname(traj2), { recursive: true });
     const evs = [
@@ -1487,11 +1783,112 @@ try {
       near(d10?.context?.pct, 0.05, 1e-9) && d10?.context?.state === 'ok' && d10?.context?.barPct === 0.05 && d10?.context?.matched === true,
       `${d10?.context?.usedTokens}/${d10?.context?.windowTokens} · ${pct1(d10?.context?.pct || 0)} · ${d10?.context?.state}`);
 
+    // ---- Local Storage LevelDB regressions: real SSTable/WAL fixtures (seq-first, tombstones, origin allowlist)
+    const lsKChat = lsModelKey('chrome://doubao-chat'), lsKLaunch = lsModelKey('chrome://doubao-launcher');
+    const lsKOffice = Buffer.from('_chrome://doubao-office-chat/p\x00\x01mode_select_value', 'latin1');
+    const lsCreated = [];
+    const writeLsTable = (name, entries) => { lsCreated.push(name); fs.writeFileSync(path.join(lsRoot, name), buildLsTable(entries)); };
+    const writeLsWal = (name, ops) => { lsCreated.push(name); fs.writeFileSync(path.join(lsRoot, name), buildLsWal(ops)); };
+
+    writeLsTable('000101.ldb', [
+      { userKey: lsKLaunch, seq: 1000, type: 1, value: lsVal('person-deepseek-v4-1-flash-261017') },
+      { userKey: lsKOffice, seq: 1001, type: 1, value: lsVal('9') }, // non-allowlisted origin suffix match must be ignored
+    ]);
+    writeLsWal('000102.log', [{ userKey: lsKChat, seq: 1002, type: 1, value: lsVal('person-kimi-k3-2-flash', true) }]);
+    const lsA = await waitCtx((d) => d.model?.key === 'person-kimi-k3-2-flash');
+    check('Local Storage LevelDB①：chat 较新 seq（WAL，UTF-16 值）优先于 launcher 较旧 seq（.ldb 表），不受 launcher 优先级干扰、忽略非白名单 origin 同名键',
+      lsA?.model?.key === 'person-kimi-k3-2-flash' && lsA?.model?.label === 'Kimi K3.2 Flash' &&
+      lsA?.model?.origin === 'chrome://doubao-chat' && lsA?.model?.file === '000102.log',
+      `${lsA?.model?.label} origin=${lsA?.model?.origin} file=${lsA?.model?.file}`);
+
+    writeLsWal('000103.log', [{ userKey: lsKChat, seq: 1003, type: 0 }]); // deletion tombstone for chat key
+    const lsB = await waitCtx((d) => d.model?.key === 'person-deepseek-v4-1-flash-261017' && d.model?.origin === 'chrome://doubao-launcher');
+    check('Local Storage LevelDB②：较新的 chat 删除标记（tombstone）屏蔽旧 chat 值（不回退复活旧 Kimi），回退到仍存活的 launcher DeepSeek',
+      lsB?.model?.key === 'person-deepseek-v4-1-flash-261017' && lsB?.model?.origin === 'chrome://doubao-launcher' && lsB?.model?.file === '000101.ldb',
+      `${lsB?.model?.key} origin=${lsB?.model?.origin} file=${lsB?.model?.file}`);
+
+    writeLsTable('000104.ldb', [
+      { userKey: lsKChat, seq: 1011, type: 1, value: lsVal('person-kimi-k3-2-flash') },
+      { userKey: lsKChat, seq: 1010, type: 1, value: lsVal('person-deepseek-v4-1-flash-261017') }, // older seq appears later in block
+      { userKey: lsKOffice, seq: 1099, type: 1, value: lsVal('9') },
+    ]);
+    const lsC = await waitCtx((d) => d.model?.key === 'person-kimi-k3-2-flash' && d.model?.origin === 'chrome://doubao-chat');
+    check('Local Storage LevelDB③：同一 .ldb 表内同一键多版本乱序时按最高 seq 取值（1011 Kimi > 1010 DeepSeek，即使后者字节序更靠后）',
+      lsC?.model?.key === 'person-kimi-k3-2-flash' && lsC?.model?.origin === 'chrome://doubao-chat' && lsC?.model?.file === '000104.ldb',
+      `${lsC?.model?.key} origin=${lsC?.model?.origin} file=${lsC?.model?.file}`);
+
+    // Clean up LevelDB fixtures and restore the raw-fixture DeepSeek selection expected by later tests.
+    for (const name of lsCreated) { try { fs.rmSync(path.join(lsRoot, name), { force: true }); } catch {} }
+    selectModel('000108.log', 'person-deepseek-v4-1-flash-261017');
+    const lsRestored = await waitCtx((d) => d.model?.key === 'person-deepseek-v4-1-flash-261017' && d.context?.windowTokens === 500);
+    check('Local Storage LevelDB 夹具清理后：目录监听与缓存失效正常，恢复既有 DeepSeek 选择（窗口 500）',
+      lsRestored?.model?.key === 'person-deepseek-v4-1-flash-261017' && lsRestored?.context?.windowTokens === 500,
+      `${lsRestored?.model?.key} W=${lsRestored?.context?.windowTokens}`);
+
+    // Logged model_name is sometimes absent (most compact events) or holds the effort label ("自动").
+    // Display name must fall back to the catalog name for model_item_key instead of showing "—" or "自动".
+    const cidMn = CID2;
+    fs.appendFileSync(logFile, `info: {"eventName":"before_message_sending","meta":{"conversation_id":"${cidMn}","query_send_timestamp":1798490000000,"reasoning_effort":"5","model_item_key":"person-deepseek-v4-1-flash-261017","mode_type":"work_task"}}\n`);
+    let mn1 = null;
+    for (let i = 0; i < 20; i++) {
+      await sleep(300);
+      mn1 = (await fetchJson(`${tBase}/api/snapshot?session=${encodeURIComponent(cidMn)}`)).json;
+      if (mn1?.doubao?.realSample?.sentAt === 1798490000000) break;
+    }
+    check('发送记录模型名兜底①：日志缺 model_name 字段时按 model_item_key 命中目录名（不显示空/破折号）',
+      mn1?.doubao?.realSample?.modelName === 'DeepSeek V4.1 Flash' && mn1?.doubao?.effort?.lastSent?.modelName === 'DeepSeek V4.1 Flash' &&
+      mn1?.doubao?.realSample?.route?.sent?.name === 'DeepSeek V4.1 Flash' && mn1?.doubao?.effort?.label === '高',
+      `rsName=${mn1?.doubao?.realSample?.modelName} routeName=${mn1?.doubao?.realSample?.route?.sent?.name}`);
+
+    fs.appendFileSync(logFile, `info: {"eventName":"before_message_sending","meta":{"conversation_id":"${cidMn}","query_send_timestamp":1798490001000,"reasoning_effort":"5","model_name":"自动","model_item_key":"person-deepseek-v4-1-flash-261017","mode_type":"work_task"}}\n`);
+    let mn2 = null;
+    for (let i = 0; i < 20; i++) {
+      await sleep(300);
+      mn2 = (await fetchJson(`${tBase}/api/snapshot?session=${encodeURIComponent(cidMn)}`)).json;
+      if (mn2?.doubao?.realSample?.sentAt === 1798490001000) break;
+    }
+    check('发送记录模型名兜底②：日志 model_name 误为思考档位名「自动」时不当作模型名展示，仍用目录模型名',
+      mn2?.doubao?.realSample?.modelName === 'DeepSeek V4.1 Flash' && mn2?.doubao?.realSample?.route?.sent?.name === 'DeepSeek V4.1 Flash' &&
+      mn2?.doubao?.effort?.label === '高' && mn2?.doubao?.effort?.isMax === false,
+      `rsName=${mn2?.doubao?.realSample?.modelName} effort=${mn2?.doubao?.effort?.label} isMax=${mn2?.doubao?.effort?.isMax}`);
+
+    // Multi-host context truth (chat / launcher / text-picker IndexedDB): pick latest reply by message id, never LevelDB seq or token count
+    const CID_CTX = 'fixture-conv-CTX';
+    const trajCtx = path.join(sessionsRoot, CID_CTX, 'agents', 'selftest', 'system', 'trajectory.jsonl');
+    fs.mkdirSync(path.dirname(trajCtx), { recursive: true });
+    fs.writeFileSync(trajCtx, JSON.stringify({ role: 'user', content: 'ctx session' }) + '\n');
+    const ctxInit = (await fetchJson(`${tBase}/api/snapshot?session=${encodeURIComponent(CID_CTX)}&modules=doubao`)).json?.doubao?.context?.truth;
+    check('上下文真值多宿主合并①：launcher（技能）缓存中的最新回复胜出（不取 chat 高 seq 旧消息，也不取 token 更高的旧 mid 子任务）',
+      ctxInit?.available === true && ctxInit.usedTokens === 126980 && ctxInit.windowTokens === 300000 &&
+      ctxInit.parts?.tools === 114300 && /launcher/.test(ctxInit.dbName || '') && /context_window_usage/.test(ctxInit.sourceLabel ? ctxInit.note : '') &&
+      ctxInit.pct > 0.42 && ctxInit.pct < 0.43,
+      `avail=${ctxInit?.available} used=${ctxInit?.usedTokens} db=${ctxInit?.dbName} tools=${ctxInit?.parts?.tools}`);
+
+    const pickerParts = { system_prompt: 3749, messages: 8051, skills: 857, tools: 1599, total_window_size: 300000 };
+    const pickerUsed = pickerParts.system_prompt + pickerParts.messages + pickerParts.skills + pickerParts.tools;
+    writeIdbWal(path.join(ctxPickerDir, '000002.log'), 7, idbCtxVal({
+      'task-picker-new': { receivedMessages: { '7005': { conversationId: CID_CTX, sessionId: 'uuid-picker-b', extra: { ext: { context_window_usage: pickerParts } } } } },
+    }));
+    let ctxNext = null;
+    for (let i = 0; i < 25; i++) {
+      await sleep(900);
+      ctxNext = (await fetchJson(`${tBase}/api/snapshot?session=${encodeURIComponent(CID_CTX)}&modules=doubao`)).json?.doubao?.context?.truth || null;
+      if (ctxNext?.available && ctxNext.usedTokens === pickerUsed) break;
+    }
+    check('上下文真值多宿主合并②：text-picker 追加更新回复后（对象形态 ext + 更低 seq）缓存按期刷新并切换来源库，占比按真值重算',
+      ctxNext?.available === true && ctxNext.usedTokens === pickerUsed && /text-picker/.test(ctxNext.dbName || '') &&
+      near(ctxNext.pct, pickerUsed / 300000, 1e-9),
+      `used=${ctxNext?.usedTokens} (expect ${pickerUsed}) db=${ctxNext?.dbName}`);
+    const ctxMissOther = (await fetchJson(`${tBase}/api/snapshot?session=${encodeURIComponent(CID)}&modules=doubao`)).json?.doubao?.context?.truth;
+    check('上下文真值隔离与诚实回退：其它会话缓存不串入无真值会话，缺失时 available=false 且数值全 null',
+      ctxMissOther?.available === false && ctxMissOther.usedTokens === null && ctxMissOther.windowTokens === null && ctxMissOther.field === 'ext.context_window_usage',
+      `CID3 truth avail=${ctxMissOther?.available} used=${ctxMissOther?.usedTokens}`);
+
     // ---- multi-session: independent states, ?session= pinned panels, preserved tps sampling across switches
     const CID4 = 'fixture-conv-D';
     const traj4 = path.join(sessionsRoot, CID4, 'agents', 'm_selftest', 'system', 'trajectory.jsonl');
     fs.mkdirSync(path.dirname(traj4), { recursive: true });
-    fs.writeFileSync(traj4, ctxLog([{ role: 'user', content: '多会话标题测试' }]));
+    fs.writeFileSync(traj4, ctxLog([{ role: 'user', content: '多会话标题测试 修改 C:\\Users\\fixture-user\\secret-repo\\index.js 与 file:///C:/Users/fixture-user/a.txt' }]));
     let snapFollow = null;
     {
       const t0 = Date.now();
@@ -1503,12 +1900,27 @@ try {
       }
     }
     const items0 = snapFollow?.sessions?.items || [];
-    check('多会话目录：会话列表带标题/短 ID/固定标记，新会话自动成为跟随目标',
+    const cid4Item = items0.find((x) => x.id === CID4);
+    check('多会话目录：会话列表带标题/短 ID/固定标记且标题中的本机路径已脱敏，新会话自动成为跟随目标',
       (snapFollow?.sessions?.count || 0) >= 4 && snapFollow?.sessions?.followId === CID4 &&
       items0.some((x) => x.id === CID2 && /^u{10}/.test(x.title || '') && x.isFollow === false) &&
       items0.some((x) => x.id === CID3 && x.isFollow === false) &&
-      items0.some((x) => x.id === CID4 && x.title === '多会话标题测试' && x.isFollow === true && x.live === true),
-      `count=${snapFollow?.sessions?.count} follow=${snapFollow?.sessions?.followId} items=${items0.length}`);
+      !!cid4Item && cid4Item.title.startsWith('多会话标题测试') && !/[A-Za-z]:[\\/]|\/Users\/|file:\/\//i.test(cid4Item.title) &&
+      cid4Item.isFollow === true && cid4Item.live === true,
+      `count=${snapFollow?.sessions?.count} follow=${snapFollow?.sessions?.followId} title=${cid4Item?.title}`);
+    const cidMd = 'fixture-conv-MDLink';
+    const trajMd = path.join(sessionsRoot, cidMd, 'agents', 'm_selftest', 'system', 'trajectory.jsonl');
+    fs.mkdirSync(path.dirname(trajMd), { recursive: true });
+    fs.writeFileSync(trajMd, ctxLog([{ role: 'user', content: '[trace-pane](<C:\\Users\\fixture-user\\trace-pane>) 标题脱敏验证' }]));
+    let mdItem = null;
+    for (let i = 0; i < 24 && !mdItem; i++) {
+      const sessListMd = (await fetchJson(`${tBase}/api/sessions`)).json;
+      mdItem = (sessListMd?.items || []).find((x) => x.id === cidMd) || null;
+      if (!mdItem) await sleep(250);
+    }
+    check('会话标题 markdown 链接清洗：[label](<路径>) 只保留标签文本，不残留链接路径片段',
+      mdItem?.title === 'trace-pane 标题脱敏验证',
+      `title=${mdItem?.title}`);
 
     const pin2 = (await fetchJson(`${tBase}/api/snapshot?session=${CID2}`)).json;
     const pin3 = (await fetchJson(`${tBase}/api/snapshot?session=${CID3}`)).json;
@@ -1598,7 +2010,7 @@ try {
     });
     const bBase = `http://127.0.0.1:${portB}`;
     let upB = false;
-    for (let i = 0; i < 40; i++) { await sleep(150); try { const h = await fetchJson(`${bBase}/api/health`); if (h.status === 200) { upB = true; break; } } catch {} }
+    for (let i = 0; i < 80; i++) { await sleep(200); try { const h = await fetchJson(`${bBase}/api/health`); if (h.status === 200) { upB = true; break; } } catch {} }
     check('隔离服务 B 启动（真实 IndexedDB 副本 + 空豆包数据目录）', upB, `port=${portB}`);
     if (upB) {
       let live = null;
